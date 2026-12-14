@@ -1,19 +1,26 @@
-# PulseQuest — M0 starter
+# PulseQuest — M0
 
 **Tagline:** Your heartbeat. Your mission. Your world.
 
-This is a local-first Electron + React + Vite + TypeScript starter for the PulseQuest SmartSpectra SDK Challenge project.
+This is a local-first Electron + React + Vite + TypeScript application for the PulseQuest SmartSpectra SDK Challenge project.
 
 ## Current state — read this first
 
-This starter includes:
-- Electron desktop shell with context isolation, sandboxing, and no renderer Node access.
-- React/Vite sensing-status interface.
-- Narrow typed preload/IPC boundary.
-- A deliberately incomplete `SmartSpectraAdapter` integration boundary.
-- No simulated BPM values and no fake sensor success state.
+### Implemented in code (verified with TypeScript, build, and mocked unit tests)
+- Electron desktop shell with context isolation, sandboxing, and no renderer Node access (`electron/main/index.ts`).
+- Narrow typed preload/IPC boundary (`electron/preload/index.ts`, `electron/shared/contracts.ts`) with live `sensing:snapshot` push updates.
+- Main-process `SmartSpectraAdapter` (`electron/main/SmartSpectraAdapter.ts`) wired against `@smartspectra/node-sdk@3.5.0` and `@smartspectra/node-sdk/messages`:
+  - Reads `PRESAGE_API_KEY` only in the Electron main process.
+  - Requests only `MetricType.PULSE_RATE`.
+  - Sets `enableTelemetry: false`.
+  - Discovers Windows cameras via `SmartSpectraSDK.availableCameras()` and selects by ID via `CameraSelection.byId(...)` (supporting explicit selection in the UI when multiple cameras are present).
+  - Decodes `cardio.pulseRate` via `decodeMetrics`, rejecting unstable readings (`stable === false`), confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM.
+  - Releases SDK resources via `stopAsync()` and `destroy()` on stop and app `before-quit`.
+- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent prior to starting acquisition.
+- Unit tests in `tests/SmartSpectraAdapter.test.ts` covering valid readings, out-of-range BPM, low confidence, unstable readings, malformed/missing payloads, camera selection, SDK errors, and teardown (using a mocked SDK session).
 
-**SmartSpectra acquisition is not implemented or verified in this starter.** The adapter must be completed against the installed `@smartspectra/node-sdk@3.5.0` TypeScript declarations and current official Node/Electron quickstart. Do not claim a real measurement until a physical camera test succeeds.
+### Not yet verified on physical hardware
+- **Real webcam acquisition on Windows 11 with a live `PRESAGE_API_KEY` has not yet been recorded.** Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
 
 ## Requirements
 
@@ -35,26 +42,24 @@ git --version
 npm install
 ```
 
-Set the API key only in the current PowerShell session. Never commit it or paste it into source files:
+Set the API key only in the current PowerShell session (or your Windows user environment). Never commit it or paste it into source files:
 
 ```powershell
 $env:PRESAGE_API_KEY = "YOUR_ACTUAL_API_KEY"
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 npm run dev
 ```
 
-If you open a new terminal, set the environment variable again.
+*(Clearing `ELECTRON_RUN_AS_NODE` is required if launching from a terminal inside an Electron-based IDE that inherits `ELECTRON_RUN_AS_NODE=1`.)*
 
-## M0 implementation order
+## Verification commands
 
-1. Read the official SmartSpectra Node/Electron documentation:
-   https://presagetech.com/docs/smartspectra-sdk/nodejs
-2. Inspect installed package declarations and the official Electron quickstart.
-3. Complete `electron/main/SmartSpectraAdapter.ts` using only verified SDK exports and event/payload types.
-4. On Windows, discover available cameras and select by the discovered camera ID. Do not assume `.front` or `.back` camera selectors work.
-5. Request pulse rate only if the SDK's documented API supports selecting that metric; otherwise use the documented cardio metric bundle and document the extra metrics requested.
-6. Decode BPM and confidence from the actual documented payload. Reject invalid readings; never invent or silently substitute values.
-7. Ensure stop and app shutdown release SDK resources.
-8. Verify with a real webcam and physical user. Record observed limitations and test results.
+```powershell
+npm install
+npm run typecheck
+npm test
+npm run build
+```
 
 Metrics guide:
 https://presagetech.com/docs/smartspectra-sdk/nodejs/metrics
@@ -66,18 +71,17 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 
 - The pulse metric is a gradual game input, not a medical reading or a score of health, emotion, or personal worth.
 - Do not label a high or low pulse as good/bad.
-- The documented pulse result is averaged over a measurement window; do not design instant heartbeat-reactive mechanics.
+- The documented pulse result reflects a multi-second (~12-second) averaged window; do not design instant heartbeat-reactive mechanics.
 - Ask for explicit camera consent before acquisition.
 - Do not record or save raw camera video.
 - Keep the API key in the Electron main process environment; never expose it to React or `VITE_*` variables.
-- Disable SDK telemetry where the documented configuration supports it, and separately disclose any service/authentication traffic required for SDK operation.
-- Game remains usable without sensing; invalid confidence must not produce fabricated game input.
+- Disable SDK telemetry (`enableTelemetry: false`), and note that server-authenticated SDK requests still require network communication with Presage authentication/processing services.
+- Game remains usable without sensing; invalid confidence, unstable readings, or out-of-range BPM must not produce fabricated game input.
 
 ## Known M0 limitations
 
-- Camera discovery and SDK lifecycle are not wired yet.
-- The interface is a scaffold, not evidence of a working sensor.
-- Three.js is included as a future dependency but no 3D scene is part of M0.
+- Physical webcam acquisition, real-world latency/confidence behavior, and hardware stop/shutdown have not yet been verified on the target Windows 11 webcam.
+- Three.js is included as a future dependency; no 3D scene is part of M0.
 - No backend, database, accounts, multiplayer, leaderboard, AI, or medical interpretation.
 
 ## Definition of done for M0
@@ -87,5 +91,5 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 - A physical test produces a decoded pulse measurement and confidence value from SDK output.
 - UI displays only actual validated SDK data.
 - Stop and shutdown release the camera/SDK resources.
-- Missing key, no camera, low confidence, invalid payload, and SDK errors are handled without fake data.
+- Missing key, no camera, low confidence, out-of-range BPM, invalid payload, and SDK errors are handled without fake data.
 - A concise test report documents versions, commands, evidence, and unresolved issues.

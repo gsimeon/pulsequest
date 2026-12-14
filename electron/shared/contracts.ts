@@ -19,14 +19,20 @@ export interface SensingSnapshot {
   message: string;
 }
 
+export interface CameraOption {
+  id: string;
+  label: string;
+}
+
 export interface StartResult {
   ok: boolean;
   message: string;
 }
 
 export interface PulseQuestBridge {
+  listCameras: () => Promise<CameraOption[]>;
   getSnapshot: () => Promise<SensingSnapshot>;
-  startMeasurement: () => Promise<StartResult>;
+  startMeasurement: (cameraId?: string) => Promise<StartResult>;
   stopMeasurement: () => Promise<StartResult>;
   onSnapshot: (callback: (snapshot: SensingSnapshot) => void) => () => void;
 }

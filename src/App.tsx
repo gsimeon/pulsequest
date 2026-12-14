@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Activity, Camera, CircleHelp, Compass, HeartPulse, Play, ShieldCheck, Square } from "lucide-react";
-import type { SensingSnapshot } from "../electron/shared/contracts";
+import type { CameraOption, SensingSnapshot } from "../electron/shared/contracts";
 
 const initial: SensingSnapshot = {
   status: "not-configured",
@@ -11,13 +11,29 @@ const initial: SensingSnapshot = {
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<SensingSnapshot>(initial);
+  const [cameras, setCameras] = useState<CameraOption[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [cameraConsent, setCameraConsent] = useState(false);
+
+  async function refreshCameras() {
+    try {
+      const discovered = await window.pulseQuest.listCameras();
+      setCameras(discovered);
+      setSelectedCameraId(current => {
+        if (current && discovered.some(cam => cam.id === current)) return current;
+        return discovered[0]?.id ?? "";
+      });
+    } catch {
+      setCameras([]);
+    }
+  }
 
   useEffect(() => {
     window.pulseQuest.getSnapshot().then(setSnapshot).catch(() => {
       setSnapshot({ ...initial, status: "error", message: "Could not read sensing status from the desktop process." });
     });
+    void refreshCameras();
 
     return window.pulseQuest.onSnapshot(setSnapshot);
   }, []);
@@ -33,7 +49,7 @@ export default function App() {
 
     setBusy(true);
     try {
-      const result = await window.pulseQuest.startMeasurement();
+      const result = await window.pulseQuest.startMeasurement(selectedCameraId || undefined);
       setSnapshot(await window.pulseQuest.getSnapshot());
       if (!result.ok) setSnapshot(current => ({ ...current, message: result.message }));
     } finally {
@@ -90,6 +106,20 @@ export default function App() {
             <div className="metric"><span>VALIDATION</span><strong>{snapshot.reading ? "Reading received" : "Awaiting signal"}</strong></div>
           </div>
           <div className="notice"><ShieldCheck size={17} /><span>{snapshot.message}</span></div>
+          {cameras.length > 1 && (
+            <label className="camera-select-row">
+              <span>CAMERA SOURCE</span>
+              <select
+                value={selectedCameraId}
+                onChange={(event) => setSelectedCameraId(event.target.value)}
+                disabled={busy || isActive || isTransitioning}
+              >
+                {cameras.map((camera) => (
+                  <option key={camera.id} value={camera.id}>{camera.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="consent-row">
             <input
               type="checkbox"
@@ -114,7 +144,7 @@ export default function App() {
             <p>Bring the world’s dormant energy core to life. Your signal will become one of the inputs that shapes its energy.</p>
             <div className="mission-footer"><span className="lock-dot" /> <span>MISSION PREVIEW</span><span className="soon">COMING NEXT</span></div>
           </div>
-          <div className="help-card"><div className="help-icon"><CircleHelp size={18} /></div><div><strong>Getting a good reading</strong><p>Stay still, keep your camera steady, and use even lighting. Pulse measurements are averaged over time—not instant reactions.</p></div></div>
+          <div className="help-card"><div className="help-icon"><CircleHelp size={18} /></div><div><strong>Getting a good reading</strong><p>Stay still, keep your camera steady, and use even lighting. Pulse measurements reflect a multi-second (~12 s) window—not instant heartbeat reactions.</p></div></div>
         </aside>
       </section>
 

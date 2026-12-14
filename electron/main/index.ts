@@ -39,8 +39,11 @@ function createWindow() {
   }
 }
 
+ipcMain.handle("sensing:list-cameras", () => sensing.listCameras());
 ipcMain.handle("sensing:get-snapshot", () => sensing.getSnapshot());
-ipcMain.handle("sensing:start", async () => sensing.start());
+ipcMain.handle("sensing:start", async (_event, cameraId?: unknown) =>
+  sensing.start(typeof cameraId === "string" && cameraId.length > 0 ? cameraId : undefined)
+);
 ipcMain.handle("sensing:stop", async () => sensing.stop());
 
 app.whenReady().then(() => {

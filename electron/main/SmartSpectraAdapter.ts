@@ -26,6 +26,7 @@ import {
 import { decodeMetrics } from "@smartspectra/node-sdk/messages";
 import {
   INITIAL_SNAPSHOT,
+  type CameraOption,
   type PulseReading,
   type SensingSnapshot,
   type StartResult
@@ -36,10 +37,18 @@ import {
  * confidence >= 40 (on the SDK's [0.0, 100.0] percentage scale).
  */
 export const MINIMUM_PULSE_CONFIDENCE_PERCENT = 40;
+/** Documented SmartSpectra pulse rate operating range (BPM). */
+export const MIN_PULSE_BPM = 40;
+export const MAX_PULSE_BPM = 110;
 
 export type PulseExtractionResult =
   | { ok: true; reading: PulseReading }
-  | { ok: false; reason: "empty" | "invalid" | "low-confidence"; confidencePercent?: number };
+  | {
+      ok: false;
+      reason: "empty" | "invalid" | "out-of-range" | "low-confidence";
+      bpm?: number;
+      confidencePercent?: number;
+    };
 
 export interface SmartSpectraSessionLike {
   on(event: "processingStatus", callback: (status: ProcessingStatusValue) => void): unknown;
@@ -106,6 +115,10 @@ export function extractPulseReading(
     confidence > 100
   ) {
     return { ok: false, reason: "invalid" };
+  }
+
+  if (bpm < MIN_PULSE_BPM || bpm > MAX_PULSE_BPM) {
+    return { ok: false, reason: "out-of-range", bpm };
   }
 
   if (latest.stable === false || confidence < MINIMUM_PULSE_CONFIDENCE_PERCENT) {
@@ -217,6 +230,17 @@ export class SmartSpectraAdapter {
     return this.snapshot;
   }
 
+  listCameras(): CameraOption[] {
+    try {
+      return this.deps.availableCameras().map((camera) => ({
+        id: camera.id,
+        label: camera.name?.trim() || camera.id
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   subscribe(listener: (snapshot: SensingSnapshot) => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -224,7 +248,7 @@ export class SmartSpectraAdapter {
     };
   }
 
-  async start(): Promise<StartResult> {
+  async start(preferredCameraId?: string): Promise<StartResult> {
     return this.enqueue(async () => {
       const apiKey = this.deps.getApiKey();
       if (!apiKey) {
@@ -274,7 +298,20 @@ export class SmartSpectraAdapter {
         return { ok: false, message };
       }
 
-      const selectedCamera = cameras[0];
+      const selectedCamera = preferredCameraId
+        ? cameras.find((camera) => camera.id === preferredCameraId)
+        : cameras[0];
+      if (!selectedCamera) {
+        const message = "Selected camera is no longer available. Refresh cameras and try again.";
+        this.updateSnapshot({
+          status: "error",
+          cameraLabel: null,
+          reading: null,
+          message
+        });
+        return { ok: false, message };
+      }
+
       const cameraLabel = selectedCamera.name?.trim() || selectedCamera.id;
       const generation = (this.sessionGeneration += 1);
 
@@ -444,6 +481,12 @@ export class SmartSpectraAdapter {
           status: "measuring",
           reading: result.reading,
           message: "Receiving validated pulse rate from SmartSpectra."
+        });
+      } else if (result.reason === "out-of-range") {
+        const bpmRounded = Math.round(result.bpm ?? 0);
+        this.updateSnapshot({
+          reading: null,
+          message: `Pulse reading (${bpmRounded} BPM) is outside the documented ${MIN_PULSE_BPM}-${MAX_PULSE_BPM} BPM operating range and was ignored.`
         });
       } else if (result.reason === "low-confidence") {
         const pct = Math.round(result.confidencePercent ?? 0);

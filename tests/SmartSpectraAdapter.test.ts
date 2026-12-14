@@ -7,6 +7,8 @@ import {
 } from "@smartspectra/node-sdk";
 import {
   extractPulseReading,
+  MAX_PULSE_BPM,
+  MIN_PULSE_BPM,
   SmartSpectraAdapter,
   type SmartSpectraSessionLike
 } from "../electron/main/SmartSpectraAdapter";
@@ -58,7 +60,33 @@ describe("extractPulseReading", () => {
     });
   });
 
-  it("rejects low-confidence or unstable readings", () => {
+  it("rejects readings outside the documented 40-110 BPM operating range", () => {
+    expect(
+      extractPulseReading({
+        cardio: {
+          pulseRate: [{ value: MIN_PULSE_BPM - 1, confidence: 85, stable: true }]
+        }
+      })
+    ).toEqual({
+      ok: false,
+      reason: "out-of-range",
+      bpm: MIN_PULSE_BPM - 1
+    });
+
+    expect(
+      extractPulseReading({
+        cardio: {
+          pulseRate: [{ value: MAX_PULSE_BPM + 5, confidence: 85, stable: true }]
+        }
+      })
+    ).toEqual({
+      ok: false,
+      reason: "out-of-range",
+      bpm: MAX_PULSE_BPM + 5
+    });
+  });
+
+  it("rejects low-confidence and unstable readings", () => {
     expect(
       extractPulseReading({
         cardio: {
@@ -84,7 +112,7 @@ describe("extractPulseReading", () => {
     });
   });
 
-  it("rejects invalid or zero BPM payloads", () => {
+  it("rejects invalid BPM or confidence values", () => {
     expect(
       extractPulseReading({
         cardio: {
@@ -100,6 +128,20 @@ describe("extractPulseReading", () => {
         }
       })
     ).toEqual({ ok: false, reason: "invalid" });
+
+    expect(
+      extractPulseReading({
+        cardio: {
+          pulseRate: [{ value: 72, confidence: 120, stable: true }]
+        }
+      })
+    ).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("reports empty when pulse data is missing", () => {
+    expect(extractPulseReading({})).toEqual({ ok: false, reason: "empty" });
+    expect(extractPulseReading({ cardio: {} })).toEqual({ ok: false, reason: "empty" });
+    expect(extractPulseReading({ cardio: { pulseRate: [] } })).toEqual({ ok: false, reason: "empty" });
   });
 });
 
@@ -127,6 +169,34 @@ describe("SmartSpectraAdapter", () => {
     expect(result.ok).toBe(false);
     expect(adapter.getSnapshot().status).toBe("error");
     expect(adapter.getSnapshot().message).toContain("No camera detected");
+  });
+
+  it("lists cameras and selects an explicitly chosen camera ID", async () => {
+    const fake = createFakeSdk();
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-win-0", name: "Integrated Webcam", facing: "unknown", lensType: "unknown" },
+        { id: "cam-win-1", name: "USB Studio Cam", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    expect(adapter.listCameras()).toEqual([
+      { id: "cam-win-0", label: "Integrated Webcam" },
+      { id: "cam-win-1", label: "USB Studio Cam" }
+    ]);
+
+    const selectedStart = await adapter.start("cam-win-1");
+    expect(selectedStart.ok).toBe(true);
+    expect(fake.sdk.useCamera).toHaveBeenCalledWith(CameraSelection.byId("cam-win-1"));
+    expect(adapter.getSnapshot().cameraLabel).toBe("USB Studio Cam");
+    await adapter.stop();
+
+    const missingStart = await adapter.start("cam-missing");
+    expect(missingStart.ok).toBe(false);
+    expect(adapter.getSnapshot().status).toBe("error");
+    expect(adapter.getSnapshot().message).toContain("no longer available");
   });
 
   it("configures telemetry opt-out, pulse rate metric, and camera by discovered ID", async () => {
@@ -178,6 +248,53 @@ describe("SmartSpectraAdapter", () => {
     expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
     expect(adapter.getSnapshot().status).toBe("idle");
     expect(snapshots.length).toBeGreaterThan(0);
+  });
+
+  it("clears readings on malformed payloads and out-of-range BPM", async () => {
+    const fake = createFakeSdk();
+    let mode: "valid" | "malformed" | "out-of-range" = "valid";
+
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk,
+      decodeMetrics: () => {
+        if (mode === "malformed") {
+          throw new Error("corrupt protobuf");
+        }
+        if (mode === "out-of-range") {
+          return {
+            cardio: {
+              pulseRate: [{ value: 155, confidence: 88, stable: true }]
+            }
+          };
+        }
+        return {
+          cardio: {
+            pulseRate: [{ value: 74, confidence: 80, stable: true }]
+          }
+        };
+      }
+    });
+
+    await adapter.start();
+
+    fake.emit("metrics", Buffer.from([]), 1_700_000_000_000_000);
+    expect(adapter.getSnapshot().reading?.bpm).toBe(74);
+
+    mode = "out-of-range";
+    fake.emit("metrics", Buffer.from([]), 1_700_000_001_000_000);
+    expect(adapter.getSnapshot().reading).toBeNull();
+    expect(adapter.getSnapshot().message).toContain("40-110 BPM");
+
+    mode = "malformed";
+    fake.emit("metrics", Buffer.from([]), 1_700_000_002_000_000);
+    expect(adapter.getSnapshot().reading).toBeNull();
+    expect(adapter.getSnapshot().message).toContain("malformed metrics payload");
+
+    await adapter.stop();
   });
 
   it("handles SDK errors and releases resources on destroy", async () => {
