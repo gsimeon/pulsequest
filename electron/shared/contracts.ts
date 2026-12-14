@@ -1,0 +1,39 @@
+export type SensingStatus =
+  | "not-configured"
+  | "idle"
+  | "discovering-camera"
+  | "measuring"
+  | "stopping"
+  | "error";
+
+export interface PulseReading {
+  bpm: number;
+  confidence: number | null;
+  capturedAt: string;
+}
+
+export interface SensingSnapshot {
+  status: SensingStatus;
+  cameraLabel: string | null;
+  reading: PulseReading | null;
+  message: string;
+}
+
+export interface StartResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface PulseQuestBridge {
+  getSnapshot: () => Promise<SensingSnapshot>;
+  startMeasurement: () => Promise<StartResult>;
+  stopMeasurement: () => Promise<StartResult>;
+  onSnapshot: (callback: (snapshot: SensingSnapshot) => void) => () => void;
+}
+
+export const INITIAL_SNAPSHOT: SensingSnapshot = {
+  status: "not-configured",
+  cameraLabel: null,
+  reading: null,
+  message: "SmartSpectra adapter is not connected yet."
+};

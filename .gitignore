@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+dist-electron/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+coverage/

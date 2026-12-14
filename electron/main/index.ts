@@ -1,0 +1,64 @@
+import { app, BrowserWindow, ipcMain } from "electron";
+import { join } from "node:path";
+import { SmartSpectraAdapter } from "./SmartSpectraAdapter";
+
+let mainWindow: BrowserWindow | null = null;
+let isQuitting = false;
+const sensing = new SmartSpectraAdapter();
+
+sensing.subscribe((snapshot) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("sensing:snapshot", snapshot);
+  }
+});
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1100,
+    minHeight: 720,
+    backgroundColor: "#f6f8fc",
+    title: "PulseQuest",
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  } else {
+    void mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
+  }
+}
+
+ipcMain.handle("sensing:get-snapshot", () => sensing.getSnapshot());
+ipcMain.handle("sensing:start", async () => sensing.start());
+ipcMain.handle("sensing:stop", async () => sensing.stop());
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("before-quit", (event) => {
+  if (isQuitting) return;
+  event.preventDefault();
+  isQuitting = true;
+  void sensing.destroy().finally(() => {
+    app.quit();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
