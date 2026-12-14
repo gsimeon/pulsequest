@@ -14,9 +14,9 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
   - Requests only `MetricType.PULSE_RATE`.
   - Sets `enableTelemetry: false`.
   - Discovers Windows cameras via `SmartSpectraSDK.availableCameras()` and selects by ID via `CameraSelection.byId(...)` (supporting explicit selection in the UI when multiple cameras are present).
-  - Decodes `cardio.pulseRate` via `decodeMetrics`, rejecting unstable readings (`stable === false`), confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM.
+  - Decodes `cardio.pulseRate` via `decodeMetrics`, requiring explicit stability metadata (`stable === true`), rejecting confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM. Empty metrics events also clear any previously displayed reading.
   - Releases SDK resources via `stopAsync()` and `destroy()` on stop and app `before-quit`.
-- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent prior to starting acquisition.
+- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent before camera discovery and acquisition, plus renderer-side IPC error handling.
 - Unit tests in `tests/SmartSpectraAdapter.test.ts` covering valid readings, out-of-range BPM, low confidence, unstable readings, malformed/missing payloads, camera selection, SDK errors, and teardown (using a mocked SDK session).
 
 ### Not yet verified on physical hardware

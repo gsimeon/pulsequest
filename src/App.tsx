@@ -15,8 +15,10 @@ export default function App() {
   const [selectedCameraId, setSelectedCameraId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [cameraConsent, setCameraConsent] = useState(false);
+  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
 
   async function refreshCameras() {
+    setCameraNotice(null);
     try {
       const discovered = await window.pulseQuest.listCameras();
       setCameras(discovered);
@@ -24,8 +26,12 @@ export default function App() {
         if (current && discovered.some(cam => cam.id === current)) return current;
         return discovered[0]?.id ?? "";
       });
-    } catch {
+      if (discovered.length === 0) {
+        setCameraNotice("No camera was found. Connect a webcam, then try refreshing or starting again.");
+      }
+    } catch (error) {
       setCameras([]);
+      setCameraNotice(`Could not list cameras: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -33,8 +39,6 @@ export default function App() {
     window.pulseQuest.getSnapshot().then(setSnapshot).catch(() => {
       setSnapshot({ ...initial, status: "error", message: "Could not read sensing status from the desktop process." });
     });
-    void refreshCameras();
-
     return window.pulseQuest.onSnapshot(setSnapshot);
   }, []);
 
@@ -52,6 +56,13 @@ export default function App() {
       const result = await window.pulseQuest.startMeasurement(selectedCameraId || undefined);
       setSnapshot(await window.pulseQuest.getSnapshot());
       if (!result.ok) setSnapshot(current => ({ ...current, message: result.message }));
+    } catch (error) {
+      setSnapshot(current => ({
+        ...current,
+        status: "error",
+        reading: null,
+        message: `Could not start sensing: ${error instanceof Error ? error.message : String(error)}`
+      }));
     } finally {
       setBusy(false);
     }
@@ -60,8 +71,18 @@ export default function App() {
   async function stop() {
     setBusy(true);
     try {
-      await window.pulseQuest.stopMeasurement();
+      const result = await window.pulseQuest.stopMeasurement();
       setSnapshot(await window.pulseQuest.getSnapshot());
+      if (!result.ok) {
+        setSnapshot(current => ({ ...current, message: result.message }));
+      }
+    } catch (error) {
+      setSnapshot(current => ({
+        ...current,
+        status: "error",
+        reading: null,
+        message: `Could not stop sensing cleanly: ${error instanceof Error ? error.message : String(error)}`
+      }));
     } finally {
       setBusy(false);
     }
@@ -106,7 +127,11 @@ export default function App() {
             <div className="metric"><span>VALIDATION</span><strong>{snapshot.reading ? "Reading received" : "Awaiting signal"}</strong></div>
           </div>
           <div className="notice"><ShieldCheck size={17} /><span>{snapshot.message}</span></div>
-          {cameras.length > 1 && (
+          {cameraConsent && cameraNotice && <div className="notice" role="status">{cameraNotice}</div>}
+          {cameraConsent && cameras.length === 1 && (
+            <div className="camera-select-row"><span>CAMERA SOURCE</span><strong>{cameras[0].label}</strong></div>
+          )}
+          {cameraConsent && cameras.length > 1 && (
             <label className="camera-select-row">
               <span>CAMERA SOURCE</span>
               <select
@@ -124,7 +149,17 @@ export default function App() {
             <input
               type="checkbox"
               checked={cameraConsent}
-              onChange={(event) => setCameraConsent(event.target.checked)}
+              onChange={(event) => {
+                const consented = event.target.checked;
+                setCameraConsent(consented);
+                if (consented) {
+                  void refreshCameras();
+                } else {
+                  setCameras([]);
+                  setCameraNotice(null);
+                  setSelectedCameraId("");
+                }
+              }}
               disabled={busy || isActive}
             />
             <span>I allow temporary webcam access for live pulse sensing (no raw video is saved or recorded).</span>
@@ -133,7 +168,7 @@ export default function App() {
             <button className="primary-button" onClick={start} disabled={busy || isActive || isTransitioning}><Play size={16} fill="currentColor" /> Start sensing</button>
             <button className="secondary-button" onClick={stop} disabled={busy || snapshot.status === "stopping" || (!isActive && snapshot.status !== "error")}><Square size={15} /> Stop</button>
           </div>
-          <p className="fine-print"><Camera size={13} /> Camera access is requested only after consent when sensing starts, and released on Stop.</p>
+          <p className="fine-print"><Camera size={13} /> After consent, PulseQuest lists available cameras. Video acquisition starts only when you choose Start sensing and is released on Stop.</p>
         </div>
 
         <aside className="side-column">

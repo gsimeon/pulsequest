@@ -7,7 +7,7 @@
  * - Requests only `MetricType.PULSE_RATE`.
  * - Discovers cameras via `SmartSpectraSDK.availableCameras()` and selects by discovered ID
  *   (`CameraSelection.byId`) because Windows cameras report `facing: 'unknown'`.
- * - Rejects low-confidence (< 40% / `stable === false`) or invalid payloads without inventing BPM.
+ * - Rejects low-confidence, missing/invalid stability metadata, or invalid payloads without inventing BPM.
  */
 import {
   CameraSelection,
@@ -112,7 +112,8 @@ export function extractPulseReading(
     typeof confidence !== "number" ||
     !Number.isFinite(confidence) ||
     confidence < 0 ||
-    confidence > 100
+    confidence > 100 ||
+    typeof latest.stable !== "boolean"
   ) {
     return { ok: false, reason: "invalid" };
   }
@@ -121,7 +122,7 @@ export function extractPulseReading(
     return { ok: false, reason: "out-of-range", bpm };
   }
 
-  if (latest.stable === false || confidence < MINIMUM_PULSE_CONFIDENCE_PERCENT) {
+  if (!latest.stable || confidence < MINIMUM_PULSE_CONFIDENCE_PERCENT) {
     return { ok: false, reason: "low-confidence", confidencePercent: confidence };
   }
 
@@ -493,6 +494,11 @@ export class SmartSpectraAdapter {
         this.updateSnapshot({
           reading: null,
           message: `Signal confidence too low (${pct}%). Hold still in even lighting.`
+        });
+      } else if (result.reason === "empty") {
+        this.updateSnapshot({
+          reading: null,
+          message: "Waiting for a valid pulse measurement..."
         });
       } else if (result.reason === "invalid") {
         this.updateSnapshot({

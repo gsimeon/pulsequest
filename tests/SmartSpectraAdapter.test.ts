@@ -86,6 +86,23 @@ describe("extractPulseReading", () => {
     });
   });
 
+  it("accepts the documented operating-range boundaries", () => {
+    for (const bpm of [MIN_PULSE_BPM, MAX_PULSE_BPM]) {
+      const result = extractPulseReading({
+        cardio: { pulseRate: [{ value: bpm, confidence: 40, stable: true }] }
+      });
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it("rejects missing stability metadata", () => {
+    expect(
+      extractPulseReading({
+        cardio: { pulseRate: [{ value: 72, confidence: 90 }] }
+      })
+    ).toEqual({ ok: false, reason: "invalid" });
+  });
+
   it("rejects low-confidence and unstable readings", () => {
     expect(
       extractPulseReading({
@@ -252,7 +269,7 @@ describe("SmartSpectraAdapter", () => {
 
   it("clears readings on malformed payloads and out-of-range BPM", async () => {
     const fake = createFakeSdk();
-    let mode: "valid" | "malformed" | "out-of-range" = "valid";
+    let mode: "valid" | "malformed" | "out-of-range" | "empty" = "valid";
 
     const adapter = new SmartSpectraAdapter({
       getApiKey: () => "test-key",
@@ -271,6 +288,9 @@ describe("SmartSpectraAdapter", () => {
             }
           };
         }
+        if (mode === "empty") {
+          return { cardio: { pulseRate: [] } };
+        }
         return {
           cardio: {
             pulseRate: [{ value: 74, confidence: 80, stable: true }]
@@ -284,13 +304,18 @@ describe("SmartSpectraAdapter", () => {
     fake.emit("metrics", Buffer.from([]), 1_700_000_000_000_000);
     expect(adapter.getSnapshot().reading?.bpm).toBe(74);
 
-    mode = "out-of-range";
+    mode = "empty";
     fake.emit("metrics", Buffer.from([]), 1_700_000_001_000_000);
+    expect(adapter.getSnapshot().reading).toBeNull();
+    expect(adapter.getSnapshot().message).toContain("Waiting for a valid pulse");
+
+    mode = "out-of-range";
+    fake.emit("metrics", Buffer.from([]), 1_700_000_001_500_000);
     expect(adapter.getSnapshot().reading).toBeNull();
     expect(adapter.getSnapshot().message).toContain("40-110 BPM");
 
     mode = "malformed";
-    fake.emit("metrics", Buffer.from([]), 1_700_000_002_000_000);
+    fake.emit("metrics", Buffer.from([]), 1_700_000_002_500_000);
     expect(adapter.getSnapshot().reading).toBeNull();
     expect(adapter.getSnapshot().message).toContain("malformed metrics payload");
 
