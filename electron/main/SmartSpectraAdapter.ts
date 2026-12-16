@@ -315,6 +315,7 @@ export class SmartSpectraAdapter {
   private activeApiKey = "";
   private cameraInitialized = false;
   private sessionGeneration = 0;
+  private startRequestGeneration = 0;
   private transitionChain: Promise<void> = Promise.resolve();
   private snapshot: SensingSnapshot;
 
@@ -457,8 +458,8 @@ export class SmartSpectraAdapter {
   }
 
   async start(preferredCameraId?: string): Promise<StartResult> {
+    const requestGeneration = ++this.startRequestGeneration;
     return this.enqueue(async () => {
-      const generation = ++this.sessionGeneration;
       let apiKey: string;
       try {
         apiKey = this.deps.getApiKey();
@@ -494,7 +495,7 @@ export class SmartSpectraAdapter {
       }
 
       const previousSessionReleased = await this.teardownSdk();
-      if (generation !== this.sessionGeneration) {
+      if (requestGeneration !== this.startRequestGeneration) {
         return { ok: false, message: "Sensing start was cancelled." };
       }
       if (!previousSessionReleased) {
@@ -682,8 +683,9 @@ export class SmartSpectraAdapter {
   }
 
   async stop(): Promise<StartResult> {
-    // Invalidate an in-flight readiness check immediately, before this operation
-    // waits behind the serialized start transition.
+    // Invalidate pending start requests and SDK callbacks immediately, before
+    // cleanup waits behind the serialized start transition.
+    this.startRequestGeneration += 1;
     this.sessionGeneration += 1;
     return this.enqueue(async () => {
       if (!this.sdk) {
@@ -742,7 +744,8 @@ export class SmartSpectraAdapter {
   }
 
   async destroy(): Promise<void> {
-    // App shutdown must also cancel a start that is awaiting SDK readiness.
+    // App shutdown must also cancel queued or in-flight startup work.
+    this.startRequestGeneration += 1;
     this.sessionGeneration += 1;
     await this.enqueue(async () => {
       await this.teardownSdk();
