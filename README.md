@@ -1,14 +1,14 @@
-# PulseQuest — M0
+# PulseQuest — M1/M2 First Playable Mission
 
-**Tagline:** Your heartbeat. Your mission. Your world.
+**Tagline:** Awaken the Core.
 
-This is a local-first Electron + React + Vite + TypeScript application for the PulseQuest SmartSpectra SDK Challenge project.
+PulseQuest is a local-first Electron + React + Vite + TypeScript game prototype. Its first mission pairs a procedural React Three Fiber scene with an optional SmartSpectra sensor input and an equivalent manual control.
 
 ## Current state — read this first
 
-### Implemented in code (verified with TypeScript, build, and mocked unit tests)
+### Implemented in code
 - Electron desktop shell with context isolation, sandboxing, and no renderer Node access (`electron/main/index.ts`).
-- Narrow typed preload/IPC boundary (`electron/preload/index.ts`, `electron/shared/contracts.ts`) with live `sensing:snapshot` push updates.
+- Narrow typed preload/IPC boundary (`electron/preload/index.ts`, `electron/shared/contracts.ts`) with live sensing-status and game-signal updates. The main process publishes changed signal states and marks readings unavailable when they become stale.
 - Main-process `SmartSpectraAdapter` (`electron/main/SmartSpectraAdapter.ts`) wired against `@smartspectra/node-sdk@3.6.0-rc.3` and `@smartspectra/node-sdk/messages`:
   - Reads `PRESAGE_API_KEY` only in the Electron main process, from the process environment or an ignored local `.env` file.
   - Requests breathing and cardio bundles for RC3 device readiness; only validated pulse is exposed to gameplay.
@@ -19,19 +19,24 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
   - Discovers Windows cameras via `SmartSpectraSDK.availableCameras()` and selects by ID via `CameraSelection.byId(...)` (supporting explicit selection in the UI when multiple cameras are present).
   - Decodes `cardio.pulseRate` via `decodeMetrics`, requiring explicit stability metadata (`stable === true`), rejecting confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM. Empty metrics events also clear any previously displayed reading.
   - Releases SDK resources via `stopAsync()` and `destroy()` on stop and app `before-quit`.
-- A pure game-signal contract (`electron/main/SignalProcessor.ts`) that expires validated pulse after 12 seconds and intentionally leaves `normalizedIntensity` null until a mapping is approved.
-- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent before camera discovery and acquisition, plus responsive layout, visible keyboard focus, and accessible status announcements.
-- Unit tests covering pulse validation, readiness gating, redacted diagnostics, cleanup errors, and signal freshness (`tests/SmartSpectraAdapter.test.ts`, `electron/main/SignalProcessor.test.ts`).
-- GitHub Actions CI for typecheck, unit tests, and production build (`.github/workflows/ci.yml`).
+- A pure game-signal contract (`electron/main/SignalProcessor.ts`) that expires validated pulse after 12 seconds and keeps `normalizedIntensity` null.
+- A playable “Awaken the Core” mission with a procedural 3D sanctuary, bounded progress, completion, replay, and responsive DOM controls outside the canvas.
+- Fresh signal availability or a held Space/on-screen control charge at the same fixed rate. Sensor loss pauses signal charging without losing progress. BPM and confidence never affect gameplay.
+- Optional camera setup with explicit consent before discovery/acquisition, diagnostics, responsive layout, keyboard focus, reduced-motion support, and accessible status/progress.
+- Focused mission and sensing tests, plus GitHub Actions CI for typecheck, unit tests, and production build (`.github/workflows/ci.yml`).
+
+### Verification
+- TypeScript typecheck, all 32 unit tests, and the production build pass locally.
+- These checks use mocks and do not establish that physical pulse capture works.
 
 ### Not yet verified on physical hardware
-- **Real webcam acquisition on Windows 11 with a live `PRESAGE_API_KEY` has not yet been recorded.** Device readiness requires network access to SmartSpectra; a blocked or inconclusive verdict prevents acquisition. Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
-- The game-facing signal contract reports availability and confidence only; `normalizedIntensity` is intentionally null pending an approved product mapping.
+- **Real webcam acquisition and live pulse capture on Windows 10 Pro 22H2 have not yet been recorded.** Device readiness requires network access to SmartSpectra; a blocked or inconclusive verdict prevents acquisition. Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
+- Hardware signal handoff to the mission remains unverified. Manual play is available without the sensor.
 - `npm audit` currently reports eight advisories. Available automatic fixes require major Electron and Vitest upgrades; these remain pending a separate compatibility decision.
 
 ## Requirements
 
-- Windows 11 x64
+- Windows 10/11 x64
 - Node.js 24 LTS recommended (Node.js 20+ minimum per current SDK docs)
 - npm
 - Git
@@ -63,6 +68,16 @@ For local development, the main process also reads `PRESAGE_API_KEY` from a `.en
 
 *(Clearing `ELECTRON_RUN_AS_NODE` is required if launching from a terminal inside an Electron-based IDE that inherits `ELECTRON_RUN_AS_NODE=1`.)*
 
+## Try the mission
+
+1. Start PulseQuest with `npm run dev`.
+2. Choose **Begin with manual play**.
+3. Hold the on-screen control or hold **Space** to charge. Release to pause.
+4. Sensor setup is optional under **Connect sensor**. Camera access starts only after explicit consent and **Start sensing**.
+5. Replay is available after the Core reaches 100% energy.
+
+Progress advances only during active charging, at a fixed capped rate. A long frame or returning from a backgrounded window cannot instantly complete the mission.
+
 ## Verification commands
 
 ```powershell
@@ -92,13 +107,13 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 
 ## Known M0 limitations
 
-- Physical webcam acquisition, real-world latency/confidence behavior, and hardware stop/shutdown have not yet been verified on the target Windows 11 webcam.
-- Three.js is included as a future dependency; no 3D scene is part of M0.
+- Physical webcam acquisition, real-world latency/confidence behavior, and hardware stop/shutdown have not yet been verified on the target Windows machine.
+- Hardware sensor-to-game behavior has not been physically verified; continue to use manual play when sensor readiness is unavailable.
 - No backend, database, accounts, multiplayer, leaderboard, AI, or medical interpretation.
 
 ## Definition of done for M0
 
-- SDK readiness passes on the target Windows 11 machine with the API key supplied through environment variables or a local ignored `.env`.
+- SDK readiness passes on the target Windows 10 Pro 22H2 machine with the API key supplied through environment variables or a local ignored `.env`.
 - Camera is discovered and selected using a verified camera ID.
 - A physical test produces a decoded pulse measurement and confidence value from SDK output.
 - UI displays only actual validated SDK data.
@@ -106,3 +121,10 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 - Missing key, no camera, low confidence, out-of-range BPM, invalid payload, and SDK errors are handled without fake data.
 - The game signal becomes unavailable after 12 seconds without a fresh validated sample and never emits a fabricated intensity.
 - A concise test report documents versions, commands, evidence, and unresolved issues.
+
+## First mission acceptance
+
+- Mission progress is capped from 0–100% and charges only from fresh signal availability or held manual input.
+- Signal loss retains progress and stops sensor-driven charging; manual play remains available.
+- The objective, progress, status, and controls remain available outside the 3D canvas and with reduced motion enabled.
+- Completion and replay work without sensor access. BPM, confidence, and medical meaning do not influence the outcome.

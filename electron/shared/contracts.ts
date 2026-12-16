@@ -64,6 +64,7 @@ export interface PulseQuestBridge {
   listCameras: () => Promise<CameraDiscoveryResult>;
   getSnapshot: () => Promise<SensingSnapshot>;
   getGameSignal: () => Promise<GameSignal>;
+  onGameSignal: (callback: (signal: GameSignal) => void) => () => void;
   startMeasurement: (cameraId?: string) => Promise<StartResult>;
   stopMeasurement: () => Promise<StartResult>;
   onSnapshot: (callback: (snapshot: SensingSnapshot) => void) => () => void;

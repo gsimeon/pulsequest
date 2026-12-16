@@ -2,7 +2,7 @@
   "name": "pulsequest",
   "version": "0.1.0",
   "private": true,
-  "description": "PulseQuest M0 - human-sensing desktop adventure game",
+  "description": "PulseQuest - local-first human-sensing adventure game",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -12,6 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
     "@smartspectra/node-sdk": "3.6.0-rc.3",
     "@vitejs/plugin-react": "^4.3.4",
     "lucide-react": "^0.468.0",

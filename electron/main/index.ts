@@ -1,16 +1,39 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { join } from "node:path";
+import type { GameSignal } from "../shared/contracts";
 import { SmartSpectraAdapter } from "./SmartSpectraAdapter";
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
+let lastGameSignal: GameSignal | null = null;
 const sensing = new SmartSpectraAdapter();
+
+function publishGameSignal() {
+  const signal = sensing.getGameSignal();
+  if (
+    lastGameSignal &&
+    lastGameSignal.available === signal.available &&
+    lastGameSignal.normalizedIntensity === signal.normalizedIntensity &&
+    lastGameSignal.confidence === signal.confidence &&
+    lastGameSignal.timestamp === signal.timestamp
+  ) {
+    return;
+  }
+
+  lastGameSignal = signal;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("sensing:game-signal", signal);
+  }
+}
 
 sensing.subscribe((snapshot) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("sensing:snapshot", snapshot);
   }
+  publishGameSignal();
 });
+const gameSignalExpiryTimer = setInterval(publishGameSignal, 1000);
+gameSignalExpiryTimer.unref();
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -18,7 +41,7 @@ function createWindow() {
     height: 920,
     minWidth: 760,
     minHeight: 640,
-    backgroundColor: "#f6f8fc",
+    backgroundColor: "#f5f4fb",
     title: "PulseQuest",
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
@@ -58,6 +81,7 @@ app.on("before-quit", (event) => {
   if (isQuitting) return;
   event.preventDefault();
   isQuitting = true;
+  clearInterval(gameSignalExpiryTimer);
   void sensing.destroy().finally(() => {
     app.quit();
   });

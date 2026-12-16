@@ -1,22 +1,109 @@
-import { useEffect, useState } from "react";
-import { Activity, Camera, CircleHelp, Compass, HeartPulse, Play, ShieldCheck, Square } from "lucide-react";
-import type { CameraDiscoveryResult, CameraOption, SensingSnapshot } from "../electron/shared/contracts";
+import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  Activity,
+  Camera,
+  Check,
+  CircleHelp,
+  Compass,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Signal,
+  Square
+} from "lucide-react";
+import {
+  INITIAL_SNAPSHOT,
+  type CameraDiscoveryResult,
+  type GameSignal,
+  type SensingSnapshot
+} from "../electron/shared/contracts";
+import {
+  createMissionState,
+  replayMission,
+  startMission,
+  type MissionState
+} from "./game/MissionState";
 
-const initial: SensingSnapshot = {
-  status: "not-configured",
-  cameraLabel: null,
-  reading: null,
-  message: "The sensing adapter is awaiting verified SmartSpectra integration.",
-  diagnostic: null
+const LivingCoreScene = lazy(() => import("./game/LivingCoreScene"));
+
+const unavailableSignal: GameSignal = {
+  available: false,
+  normalizedIntensity: null,
+  confidence: null,
+  timestamp: null
 };
 
+function useReducedMotion() {
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updatePreference = () => setReducedMotion(preference.matches);
+    updatePreference();
+    preference.addEventListener("change", updatePreference);
+    return () => preference.removeEventListener("change", updatePreference);
+  }, []);
+
+  return reducedMotion;
+}
+
 export default function App() {
-  const [snapshot, setSnapshot] = useState<SensingSnapshot>(initial);
+  const [snapshot, setSnapshot] = useState<SensingSnapshot>(INITIAL_SNAPSHOT);
+  const [gameSignal, setGameSignal] = useState<GameSignal>(unavailableSignal);
   const [cameraDiscovery, setCameraDiscovery] = useState<CameraDiscoveryResult | null>(null);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>("");
-  const [busy, setBusy] = useState(false);
+  const [selectedCameraId, setSelectedCameraId] = useState("");
   const [cameraConsent, setCameraConsent] = useState(false);
+  const [sensorSetupOpen, setSensorSetupOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [manualHeld, setManualHeld] = useState(false);
+  const [mission, setMission] = useState<MissionState>(createMissionState);
+  const reducedMotion = useReducedMotion();
   const cameras = cameraDiscovery?.ok ? cameraDiscovery.cameras : [];
+  const isTransitioning =
+    snapshot.status === "discovering-camera" ||
+    snapshot.status === "checking-readiness" ||
+    snapshot.status === "stopping";
+  const isMeasuring = snapshot.status === "measuring";
+  const chargeInputActive =
+    mission.phase === "playing" && (gameSignal.available || manualHeld);
+
+  useEffect(() => {
+    let active = true;
+    const removeSnapshotListener = window.pulseQuest.onSnapshot((nextSnapshot) => {
+      if (active) setSnapshot(nextSnapshot);
+    });
+    const removeSignalListener = window.pulseQuest.onGameSignal((nextSignal) => {
+      if (active) setGameSignal(nextSignal);
+    });
+
+    window.pulseQuest.getSnapshot().then((nextSnapshot) => {
+      if (active) setSnapshot(nextSnapshot);
+    }).catch(() => {
+      if (active) {
+        setSnapshot({
+          ...INITIAL_SNAPSHOT,
+          status: "error",
+          message: "Could not read sensing status from the desktop process. Manual play is still available."
+        });
+      }
+    });
+    window.pulseQuest.getGameSignal().then((nextSignal) => {
+      if (active) setGameSignal(nextSignal);
+    }).catch(() => {
+      if (active) {
+        setSnapshot((current) => ({
+          ...current,
+          message: "Could not read the sensor signal state. Manual play remains available."
+        }));
+      }
+    });
+
+    return () => {
+      active = false;
+      removeSnapshotListener();
+      removeSignalListener();
+    };
+  }, []);
 
   async function refreshCameras() {
     try {
@@ -27,8 +114,8 @@ export default function App() {
         return;
       }
 
-      setSelectedCameraId(current => {
-        if (current && result.cameras.some(cam => cam.id === current)) return current;
+      setSelectedCameraId((current) => {
+        if (current && result.cameras.some((camera) => camera.id === current)) return current;
         return result.cameras[0]?.id ?? "";
       });
     } catch {
@@ -46,49 +133,54 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    window.pulseQuest.getSnapshot().then(setSnapshot).catch(() => {
-      setSnapshot({ ...initial, status: "error", message: "Could not read sensing status from the desktop process." });
-    });
-    return window.pulseQuest.onSnapshot(setSnapshot);
-  }, []);
-
-  async function start() {
+  async function startSensing() {
     if (!cameraConsent) {
-      setSnapshot(current => ({
+      setSnapshot((current) => ({
         ...current,
-        message: "Please confirm temporary camera consent before starting sensing."
+        message: "Confirm temporary camera consent before starting sensing."
+      }));
+      return;
+    }
+    if (!selectedCameraId) {
+      setSnapshot((current) => ({
+        ...current,
+        message: "Select an available camera before starting sensing."
       }));
       return;
     }
 
     setBusy(true);
     try {
-      const result = await window.pulseQuest.startMeasurement(selectedCameraId || undefined);
+      const result = await window.pulseQuest.startMeasurement(selectedCameraId);
       setSnapshot(await window.pulseQuest.getSnapshot());
-      if (!result.ok) setSnapshot(current => ({ ...current, message: result.message }));
+      if (!result.ok) {
+        setSnapshot((current) => ({ ...current, message: result.message }));
+        return;
+      }
+      setMission((current) => startMission(current));
     } catch {
-      setSnapshot(current => ({
+      setSnapshot((current) => ({
         ...current,
         status: "error",
         reading: null,
-        message: "Could not start sensing. Review the desktop diagnostics and try again."
+        message: "Could not start sensing. Review the sensor status or continue manually."
       }));
     } finally {
       setBusy(false);
     }
   }
 
-  async function stop() {
+  async function stopSensing() {
     setBusy(true);
+    setManualHeld(false);
     try {
       const result = await window.pulseQuest.stopMeasurement();
       setSnapshot(await window.pulseQuest.getSnapshot());
       if (!result.ok) {
-        setSnapshot(current => ({ ...current, message: result.message }));
+        setSnapshot((current) => ({ ...current, message: result.message }));
       }
     } catch {
-      setSnapshot(current => ({
+      setSnapshot((current) => ({
         ...current,
         status: "error",
         reading: null,
@@ -99,71 +191,219 @@ export default function App() {
     }
   }
 
-  const isTransitioning =
-    snapshot.status === "discovering-camera" ||
-    snapshot.status === "checking-readiness" ||
-    snapshot.status === "stopping";
-  const isActive =
-    snapshot.status === "measuring" ||
-    snapshot.status === "discovering-camera" ||
-    snapshot.status === "checking-readiness";
+  function beginManualMission() {
+    setMission((current) => startMission(current));
+  }
 
-  const statusLabel =
-    snapshot.status === "measuring" ? "Measuring" :
-    snapshot.status === "discovering-camera" ? "Connecting camera" :
-    snapshot.status === "checking-readiness" ? "Checking readiness" :
-    snapshot.status === "stopping" ? "Stopping" :
-    snapshot.status === "error" ? "Needs attention" :
-    snapshot.status === "idle" ? "Ready" : "Setup pending";
+  function replay() {
+    setManualHeld(false);
+    setMission(replayMission());
+  }
+
+  const signalStatus = gameSignal.available
+    ? "Signal ready"
+    : isMeasuring
+      ? "Waiting for a fresh signal"
+      : "Sensor optional";
 
   return (
-    <main className="shell">
+    <main className="game-shell">
       <header className="topbar">
-        <a className="brand" href="#"><span className="brand-mark"><Activity size={19} /></span><span>pulsequest</span></a>
-        <div className="top-meta"><span className="desktop-pill">DESKTOP EDITION</span><span className="avatar">PQ</span></div>
+        <a className="brand" href="#" aria-label="PulseQuest home">
+          <span className="brand-mark"><Activity size={18} aria-hidden="true" /></span>
+          <span>pulsequest</span>
+        </a>
+        <div className="topbar-actions">
+          <span className={`signal-pill ${gameSignal.available ? "signal-pill-ready" : ""}`} role="status">
+            <Signal size={14} aria-hidden="true" />
+            {signalStatus}
+          </span>
+          <button
+            className="sensor-toggle"
+            type="button"
+            aria-expanded={sensorSetupOpen}
+            aria-controls="sensor-setup"
+            onClick={() => setSensorSetupOpen((open) => !open)}
+          >
+            <Camera size={15} aria-hidden="true" />
+            {sensorSetupOpen ? "Close sensor setup" : "Connect sensor"}
+          </button>
+        </div>
       </header>
 
-      <section className="hero">
-        <div className="eyebrow"><span className="eyebrow-dot" /> MISSION CONTROL <span className="eyebrow-line" /></div>
-        <h1>Your heartbeat.<br /><em>Your mission.</em> Your world.</h1>
-        <p className="intro">A new kind of adventure, shaped by your live signal. First, let’s make sure your sensing setup is ready.</p>
+      <section className="mission-heading" aria-labelledby="page-title">
+        <div className="heading-copy">
+          <div className="eyebrow"><span className="eyebrow-dot" /> YOUR FIRST QUEST</div>
+          <h1 id="page-title">Awaken the <em>Core.</em></h1>
+          <p>Bring a quiet sanctuary back to life, one moment of energy at a time.</p>
+        </div>
+        <div className="mission-duration">
+          <Compass size={17} aria-hidden="true" />
+          <span>ABOUT 90 SECONDS OF ACTIVE CHARGING</span>
+        </div>
       </section>
 
-      <section className="workspace">
-        <div className="panel sensing-panel" aria-labelledby="sensing-title">
-          <div className="panel-heading">
-            <div><div className="section-kicker">01 / SENSING LINK</div><h2 id="sensing-title">Connect your signal</h2></div>
-            <span className={`status-chip ${snapshot.status === "error" ? "status-error" : ""}`} role="status" aria-live="polite"><span aria-hidden="true" />{statusLabel}</span>
+      <section className="mission-layout" aria-label="Awaken the Core mission">
+        <div className="sanctuary">
+          <div className="sanctuary-label">
+            <span className={`sanctuary-indicator ${chargeInputActive ? "is-charging" : ""}`} />
+            {mission.phase === "complete" ? "CORE AWAKENED" : chargeInputActive ? "ENERGY FLOWING" : "THE SANCTUARY"}
           </div>
-          <div className="signal-display">
-            <div className="pulse-orbit"><div className="pulse-core"><HeartPulse size={34} strokeWidth={1.6} /></div><span className="orbit orbit-one" /><span className="orbit orbit-two" /></div>
-            <div className="reading"><div className="reading-value">{snapshot.reading ? snapshot.reading.bpm : "—"} <small>BPM</small></div><div className="reading-caption">LIVE PULSE RATE</div></div>
+          <Suspense
+            fallback={
+              <div className="core-canvas" role="status">
+                <div className="canvas-fallback">Preparing the sanctuary…</div>
+              </div>
+            }
+          >
+            <LivingCoreScene
+              mission={mission}
+              chargeInputActive={chargeInputActive}
+              reducedMotion={reducedMotion}
+              onMissionChange={setMission}
+            />
+          </Suspense>
+          <div className="scene-caption" aria-hidden="true">
+            {chargeInputActive ? "The core is responding to your input." : "A little energy will wake the light."}
           </div>
-          <div className="metric-row">
-            <div className="metric"><span>CAMERA</span><strong>{snapshot.cameraLabel ?? "Not selected"}</strong></div>
-            <div className="metric"><span>CONFIDENCE</span><strong>{snapshot.reading?.confidence != null ? `${Math.round(snapshot.reading.confidence * 100)}%` : "—"}</strong></div>
-            <div className="metric"><span>VALIDATION</span><strong>{snapshot.reading ? "Reading received" : "Awaiting signal"}</strong></div>
+        </div>
+
+        <aside className="mission-card" aria-labelledby="mission-title">
+          <div className="card-kicker"><span>MISSION 01</span><span className="card-kicker-mark" aria-hidden="true">✳</span></div>
+          <div className="mission-emblem"><Compass size={21} strokeWidth={1.6} aria-hidden="true" /></div>
+          <h2 id="mission-title">Awaken the Core</h2>
+          <p className="mission-description">
+            Let a fresh sensor signal or your own steady hold restore the core. Both ways charge at the same pace.
+          </p>
+
+          <div className="progress-heading">
+            <span>CORE ENERGY</span>
+            <strong>{Math.round(mission.energy * 100)}%</strong>
           </div>
-          <p className="confidence-explainer">Confidence reflects technical signal quality, not health or fitness.</p>
-          <div className="notice" role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={17} aria-hidden="true" /><span>{snapshot.message}</span></div>
+          <div
+            className="progress-track"
+            role="progressbar"
+            aria-label="Core energy"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(mission.energy * 100)}
+          >
+            <div className="progress-fill" style={{ width: `${mission.energy * 100}%` }} />
+          </div>
+
+          <p className="mission-status" role="status" aria-live="polite">
+            {mission.phase === "ready" && "Choose how you want to begin. Sensor setup is optional."}
+            {mission.phase === "playing" && gameSignal.available && !manualHeld && "Fresh signal detected. Progress is building."}
+            {mission.phase === "playing" && !gameSignal.available && !manualHeld && "Progress is safe. Hold the control below to keep charging manually."}
+            {mission.phase === "playing" && manualHeld && "Manual charge active. Keep holding to build energy."}
+            {mission.phase === "complete" && "The sanctuary is awake. Your progress is complete."}
+          </p>
+
+          {mission.phase === "ready" && (
+            <button className="primary-action" type="button" onClick={beginManualMission}>
+              <Play size={16} fill="currentColor" aria-hidden="true" />
+              Begin with manual play
+            </button>
+          )}
+
+          {mission.phase === "playing" && (
+            <button
+              className={`charge-action ${manualHeld ? "charge-action-active" : ""}`}
+              type="button"
+              aria-pressed={manualHeld}
+              aria-describedby="charge-instructions"
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                setManualHeld(true);
+              }}
+              onPointerUp={() => setManualHeld(false)}
+              onPointerCancel={() => setManualHeld(false)}
+              onLostPointerCapture={() => setManualHeld(false)}
+              onKeyDown={(event) => {
+                if (event.code === "Space") {
+                  event.preventDefault();
+                  setManualHeld(true);
+                }
+              }}
+              onKeyUp={(event) => {
+                if (event.code === "Space") {
+                  event.preventDefault();
+                  setManualHeld(false);
+                }
+              }}
+              onBlur={() => setManualHeld(false)}
+            >
+              <span className="charge-orb" aria-hidden="true" />
+              {manualHeld ? "Charging manually" : "Hold to charge"}
+            </button>
+          )}
+
+          {mission.phase === "complete" && (
+            <button className="primary-action" type="button" onClick={replay}>
+              <RotateCcw size={16} aria-hidden="true" />
+              Replay mission
+            </button>
+          )}
+          {mission.phase === "playing" && (
+            <p className="charge-instructions" id="charge-instructions">
+              Press and hold, or hold <kbd>Space</kbd>. Releasing pauses manual charging.
+            </p>
+          )}
+          <div className="mission-footnote">
+            <ShieldCheck size={14} aria-hidden="true" />
+            <span>No BPM, confidence, or health score changes your progress.</span>
+          </div>
+        </aside>
+      </section>
+
+      {sensorSetupOpen && (
+        <section className="sensor-panel" id="sensor-setup" aria-labelledby="sensor-title">
+          <div className="sensor-panel-heading">
+            <div>
+              <div className="section-kicker">OPTIONAL INPUT</div>
+              <h2 id="sensor-title">Connect a camera sensor</h2>
+            </div>
+            <span className={`status-chip ${snapshot.status === "error" ? "status-error" : ""}`} role="status">
+              <span aria-hidden="true" />
+              {snapshot.status === "measuring" ? "Measuring" :
+                snapshot.status === "checking-readiness" ? "Checking readiness" :
+                  snapshot.status === "discovering-camera" ? "Finding camera" :
+                    snapshot.status === "error" ? "Needs attention" :
+                      snapshot.status === "idle" ? "Ready" : "Setup pending"}
+            </span>
+          </div>
+
+          <p className="sensor-intro">
+            Camera access is optional. PulseQuest uses only a validated signal-availability state for charging;
+            raw video is not saved or recorded.
+          </p>
+
+          <div className="sensor-notice" role="status" aria-live="polite">
+            <ShieldCheck size={17} aria-hidden="true" />
+            <span>{snapshot.message}</span>
+          </div>
           {snapshot.diagnostic && (
             <p className="diagnostic-line">
               Diagnostic: <code>{snapshot.diagnostic.stage}/{snapshot.diagnostic.code}</code>
               {snapshot.diagnostic.retryable ? " — retry may be possible." : ""}
             </p>
           )}
+
           {cameraConsent && cameraDiscovery && !cameraDiscovery.ok && (
-            <div className="notice camera-notice" role="alert" aria-atomic="true">
+            <div className="camera-notice" role="alert">
               <span>
                 <strong>{cameraDiscovery.reason === "no-cameras" ? "No camera found. " : "Camera discovery failed. "}</strong>
                 {cameraDiscovery.message}
-                <small>Diagnostic: <code>{cameraDiscovery.diagnostic.stage}/{cameraDiscovery.diagnostic.code}</code></small>
+                <small>
+                  Diagnostic: <code>{cameraDiscovery.diagnostic.stage}/{cameraDiscovery.diagnostic.code}</code>
+                </small>
               </span>
-              <button className="camera-retry" type="button" onClick={refreshCameras} disabled={busy}>
+              <button type="button" className="text-button" onClick={refreshCameras} disabled={busy}>
                 Retry discovery
               </button>
             </div>
           )}
+
           {cameraConsent && cameras.length === 1 && (
             <div className="camera-select-row"><span>CAMERA SOURCE</span><strong>{cameras[0].label}</strong></div>
           )}
@@ -173,7 +413,7 @@ export default function App() {
               <select
                 value={selectedCameraId}
                 onChange={(event) => setSelectedCameraId(event.target.value)}
-                disabled={busy || isActive || isTransitioning}
+                disabled={busy || isMeasuring || isTransitioning}
               >
                 {cameras.map((camera) => (
                   <option key={camera.id} value={camera.id}>{camera.label}</option>
@@ -181,6 +421,7 @@ export default function App() {
               </select>
             </label>
           )}
+
           <label className="consent-row">
             <input
               type="checkbox"
@@ -195,33 +436,57 @@ export default function App() {
                   setSelectedCameraId("");
                 }
               }}
-              disabled={busy || isActive}
+              disabled={busy || isMeasuring || isTransitioning}
             />
             <span>
-              I allow temporary webcam access for live pulse sensing. Breathing and cardio metrics support device readiness;
-              only validated pulse is exposed to gameplay. Raw video is not saved or recorded.
+              I allow temporary webcam access for live pulse sensing. Video acquisition begins only when I choose
+              Start sensing and is released on Stop or session failure.
             </span>
           </label>
-          <div className="actions">
-            <button className="primary-button" onClick={start} disabled={busy || isActive || isTransitioning}><Play size={16} fill="currentColor" /> Start sensing</button>
-            <button className="secondary-button" onClick={stop} disabled={busy || snapshot.status === "stopping" || (!isActive && snapshot.status !== "error")}><Square size={15} /> Stop</button>
-          </div>
-          <p className="fine-print"><Camera size={13} aria-hidden="true" /> After consent, PulseQuest lists available cameras. Video acquisition starts only when you choose Start sensing and is released on Stop or session failure.</p>
-        </div>
 
-        <aside className="side-column">
-          <div className="panel mission-panel">
-            <div className="section-kicker">02 / YOUR FIRST QUEST</div>
-            <div className="mission-icon"><Compass size={24} /></div>
-            <h3>Awaken the Core</h3>
-            <p>Bring the world’s dormant energy core to life. Your signal will become one of the inputs that shapes its energy.</p>
-            <div className="mission-footer"><span className="lock-dot" /> <span>MISSION PREVIEW</span><span className="soon">COMING NEXT</span></div>
+          <div className="sensor-actions">
+            <button
+              className="primary-action sensor-start"
+              type="button"
+              onClick={startSensing}
+              disabled={busy || isMeasuring || isTransitioning || !cameraConsent || !selectedCameraId}
+            >
+              <Play size={15} fill="currentColor" aria-hidden="true" />
+              Start sensing
+            </button>
+            <button
+              className="secondary-action"
+              type="button"
+              onClick={stopSensing}
+              disabled={busy || snapshot.status === "stopping" || (!isMeasuring && snapshot.status !== "error")}
+            >
+              <Square size={14} aria-hidden="true" />
+              Stop sensor
+            </button>
           </div>
-          <div className="help-card"><div className="help-icon"><CircleHelp size={18} /></div><div><strong>Getting a good reading</strong><p>Stay still, keep your camera steady, and use even lighting. Pulse measurements reflect a multi-second (~12 s) window—not instant heartbeat reactions.</p></div></div>
-        </aside>
+
+          <p className="sensor-footnote">
+            <Camera size={14} aria-hidden="true" />
+            {cameraConsent && cameraDiscovery?.ok
+              ? "Camera access stays off until you start sensing."
+              : "Confirm consent to discover available cameras."}
+          </p>
+        </section>
+      )}
+
+      <section className="help-strip" aria-label="Mission guidance">
+        <div className="help-strip-icon"><CircleHelp size={17} aria-hidden="true" /></div>
+        <div>
+          <strong>Signal unavailable?</strong>
+          <p>Keep your progress and continue by holding the manual control. Sensor readiness and camera access never block the mission.</p>
+        </div>
+        <div className="help-strip-check"><Check size={15} aria-hidden="true" /> Progress retained</div>
       </section>
 
-      <footer><span>© 2026 PULSEQUEST</span><span>BUILT FOR HUMAN-SENSING PLAY <i>✳</i></span><span>M0 · SENSOR FEASIBILITY</span></footer>
+      <footer className="game-footer">
+        <span>PULSEQUEST · AWAKEN THE CORE</span>
+        <span>PLAY AT YOUR OWN PACE</span>
+      </footer>
     </main>
   );
 }
