@@ -1,16 +1,20 @@
 /**
- * Main-process SmartSpectra adapter verified against @smartspectra/node-sdk@3.5.0.
+ * Main-process SmartSpectra adapter verified against @smartspectra/node-sdk@3.6.0-rc.3.
  *
  * Security & privacy invariants:
  * - Reads PRESAGE_API_KEY only in the Electron main process; never sends it to the renderer.
  * - Opts out of aggregate SDK telemetry via `enableTelemetry: false`.
- * - Requests only `MetricType.PULSE_RATE`.
+ * - Uses the documented breathing and cardio bundles so readiness can assess pulse.
+ * - Does not start acquisition unless the RC3 device-readiness check passes.
  * - Discovers cameras via `SmartSpectraSDK.availableCameras()` and selects by discovered ID
  *   (`CameraSelection.byId`) because Windows cameras report `facing: 'unknown'`.
  * - Rejects low-confidence, missing/invalid stability metadata, or invalid payloads without inventing BPM.
  */
 import {
   CameraSelection,
+  breathingMetrics,
+  cardioMetrics,
+  MetricState,
   MetricType,
   ProcessingStatus,
   SmartSpectraErrorCode,
@@ -18,12 +22,16 @@ import {
   SmartSpectraSDK,
   ValidationCode,
   type CameraInfo,
+  type DeviceReadinessResult,
+  type MetricStatus,
   type ProcessingStatusValue,
   type SmartSpectraErrorCodeValue,
   type SmartSpectraOptions,
   type ValidationCodeValue
 } from "@smartspectra/node-sdk";
 import { decodeMetrics } from "@smartspectra/node-sdk/messages";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   INITIAL_SNAPSHOT,
   type CameraOption,
@@ -53,9 +61,11 @@ export type PulseExtractionResult =
 export interface SmartSpectraSessionLike {
   on(event: "processingStatus", callback: (status: ProcessingStatusValue) => void): unknown;
   on(event: "validationStatus", callback: (code: ValidationCodeValue, timestampUs: number, hint: string) => void): unknown;
+  on(event: "metricStatus", callback: (statuses: MetricStatus[], timestampUs: number) => void): unknown;
   on(event: "metrics", callback: (buf: Buffer, timestampUs: number) => void): unknown;
   on(event: "error", callback: (code: SmartSpectraErrorCodeValue, message: string, retryable: boolean) => void): unknown;
   useCamera(selection: ReturnType<typeof CameraSelection.byId>): unknown;
+  checkDeviceReadiness(): Promise<DeviceReadinessResult>;
   start(): void;
   stopAsync(): Promise<void>;
   destroy(): Promise<void>;
@@ -68,13 +78,29 @@ export interface SmartSpectraAdapterDeps {
   createSdk: (options: SmartSpectraOptions) => SmartSpectraSessionLike;
   decodeMetrics: (buf: Buffer) => Partial<DecodedMetrics>;
   getApiKey: () => string;
+  readinessMetrics: number[];
+}
+
+function loadMainProcessApiKey(): string {
+  const environmentKey = process.env.PRESAGE_API_KEY?.trim();
+  if (environmentKey) return environmentKey;
+
+  try {
+    const contents = readFileSync(join(process.cwd(), ".env"), "utf8");
+    const match = contents.match(/^\s*PRESAGE_API_KEY\s*=\s*["']?([^"' \r\n]+)["']?\s*$/m);
+    return match?.[1]?.trim() ?? "";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
 }
 
 const DEFAULT_DEPS: SmartSpectraAdapterDeps = {
   availableCameras: () => SmartSpectraSDK.availableCameras(),
   createSdk: (options) => new SmartSpectraSDK(options),
   decodeMetrics: (buf) => decodeMetrics(buf),
-  getApiKey: () => process.env.PRESAGE_API_KEY?.trim() ?? ""
+  getApiKey: loadMainProcessApiKey,
+  readinessMetrics: [...breathingMetrics, ...cardioMetrics]
 };
 
 function toFiniteNumber(value: unknown): number | null {
@@ -203,6 +229,39 @@ function formatValidationHint(code: ValidationCodeValue, hint: string): string {
   }
 }
 
+function formatPulseMetricStatus(statuses: MetricStatus[]): string | null {
+  const pulseStatus = statuses.find((status) => status.metric === MetricType.PULSE_RATE);
+  if (!pulseStatus) return null;
+
+  const hint = pulseStatus.validation.hint;
+  switch (pulseStatus.state) {
+    case MetricState.kPreparing:
+      return "Preparing the pulse measurement...";
+    case MetricState.kMeasuring:
+      return "Hold still, face the camera, and keep your face centered in good lighting.";
+    case MetricState.kNeedsAction:
+      if (pulseStatus.validation.code === ValidationCode.kNoFaceFound) {
+        return "No face found. Move into the camera frame, face the camera, and improve the lighting.";
+      }
+      if (pulseStatus.validation.code === ValidationCode.kMultipleFacesFound) {
+        return "More than one face found. Make sure only one person is in the camera frame.";
+      }
+      return hint || "Adjust your position so the camera can detect your face.";
+    case MetricState.kProcessing:
+      return "Signal captured. Processing the pulse measurement...";
+    case MetricState.kDone:
+      return "Pulse measurement received.";
+    case MetricState.kNotAuthorized:
+      return "The current SmartSpectra key or plan does not authorize pulse-rate measurements.";
+    case MetricState.kUnsupported:
+      return "Pulse-rate measurement is not supported on this device.";
+    case MetricState.kFailed:
+      return hint ? `Pulse measurement failed: ${hint}` : "Pulse measurement failed. Try again.";
+    default:
+      return "Pulse measurement status changed.";
+  }
+}
+
 export class SmartSpectraAdapter {
   private readonly deps: SmartSpectraAdapterDeps;
   private readonly listeners = new Set<(snapshot: SensingSnapshot) => void>();
@@ -320,7 +379,7 @@ export class SmartSpectraAdapter {
       try {
         sdk = this.deps.createSdk({
           apiKey,
-          requestedMetrics: [MetricType.PULSE_RATE],
+          requestedMetrics: [...this.deps.readinessMetrics],
           enableTelemetry: false,
           logLevel: SmartSpectraLogLevel.kWarning
         });
@@ -340,6 +399,22 @@ export class SmartSpectraAdapter {
 
       try {
         sdk.useCamera(CameraSelection.byId(selectedCamera.id));
+        const readiness = await sdk.checkDeviceReadiness();
+        if (readiness.verdict !== "ready") {
+          this.sessionGeneration += 1;
+          await this.teardownSdk();
+          const message =
+            `SmartSpectra preflight did not pass (${readiness.verdict}). ` +
+            `${readiness.reason} Measurement was not started to avoid an SDK crash.`;
+          this.updateSnapshot({
+            status: "error",
+            cameraLabel,
+            reading: null,
+            message
+          });
+          return { ok: false, message };
+        }
+
         sdk.start();
       } catch (err) {
         const code = err && typeof err === "object" && "code" in err ? (err as { code: unknown }).code : undefined;
@@ -459,6 +534,19 @@ export class SmartSpectraAdapter {
         reading: null,
         message: formatValidationHint(code, hint)
       });
+    });
+
+    sdk.on("metricStatus", (statuses) => {
+      if (generation !== this.sessionGeneration) return;
+      if (this.snapshot.status !== "measuring") return;
+
+      const message = formatPulseMetricStatus(statuses);
+      if (message) {
+        this.updateSnapshot({
+          reading: null,
+          message
+        });
+      }
     });
 
     sdk.on("metrics", (buf, timestampUs) => {

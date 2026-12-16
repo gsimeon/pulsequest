@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  breathingMetrics,
+  cardioMetrics,
   CameraSelection,
+  MetricState,
   MetricType,
   SmartSpectraErrorCode,
   ValidationCode
@@ -21,6 +24,10 @@ function createFakeSdk() {
       return sdk;
     }),
     useCamera: vi.fn(() => sdk),
+    checkDeviceReadiness: vi.fn(async () => ({
+      verdict: "ready",
+      reason: "Device is ready."
+    })),
     start: vi.fn(),
     stopAsync: vi.fn(async () => undefined),
     destroy: vi.fn(async () => undefined)
@@ -216,7 +223,7 @@ describe("SmartSpectraAdapter", () => {
     expect(adapter.getSnapshot().message).toContain("no longer available");
   });
 
-  it("configures telemetry opt-out, pulse rate metric, and camera by discovered ID", async () => {
+  it("configures telemetry opt-out, readiness metrics, and camera by discovered ID", async () => {
     const fake = createFakeSdk();
     const createSdk = vi.fn(() => fake.sdk);
 
@@ -241,7 +248,7 @@ describe("SmartSpectraAdapter", () => {
     expect(createSdk).toHaveBeenCalledWith(
       expect.objectContaining({
         apiKey: "test-key",
-        requestedMetrics: [MetricType.PULSE_RATE],
+        requestedMetrics: [...breathingMetrics, ...cardioMetrics],
         enableTelemetry: false
       })
     );
@@ -256,6 +263,16 @@ describe("SmartSpectraAdapter", () => {
       capturedAt: new Date(1_700_000_000_000).toISOString()
     });
 
+    fake.emit("metricStatus", [
+      {
+        metric: MetricType.PULSE_RATE,
+        state: MetricState.kNeedsAction,
+        validation: { code: ValidationCode.kNoFaceFound, hint: "" }
+      }
+    ], 1_700_000_000_500_000);
+    expect(adapter.getSnapshot().message).toContain("No face found");
+    expect(adapter.getSnapshot().reading).toBeNull();
+
     fake.emit("validationStatus", ValidationCode.kTooDark, 1_700_000_001_000_000, "Scene too dark");
     expect(adapter.getSnapshot().reading).toBeNull();
     expect(adapter.getSnapshot().message).toBe("Scene too dark");
@@ -266,6 +283,31 @@ describe("SmartSpectraAdapter", () => {
     expect(adapter.getSnapshot().status).toBe("idle");
     expect(snapshots.length).toBeGreaterThan(0);
   });
+
+  it.each(["blocked", "inconclusive"] as const)(
+    "does not start acquisition when readiness is %s",
+    async (verdict) => {
+      const fake = createFakeSdk();
+      fake.sdk.checkDeviceReadiness = vi.fn(async () => ({
+        verdict,
+        reason: "Readiness could not be established."
+      }));
+      const adapter = new SmartSpectraAdapter({
+        getApiKey: () => "test-key",
+        availableCameras: () => [
+          { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+        ],
+        createSdk: () => fake.sdk
+      });
+
+      const result = await adapter.start();
+
+      expect(result.ok).toBe(false);
+      expect(fake.sdk.start).not.toHaveBeenCalled();
+      expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+      expect(adapter.getSnapshot().message).toContain(`preflight did not pass (${verdict})`);
+    }
+  );
 
   it("clears readings on malformed payloads and out-of-range BPM", async () => {
     const fake = createFakeSdk();

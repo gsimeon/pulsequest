@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@smartspectra/node-sdk": "3.5.0",
+    "@smartspectra/node-sdk": "3.6.0-rc.3",
     "@vitejs/plugin-react": "^4.3.4",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

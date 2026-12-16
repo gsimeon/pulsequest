@@ -9,9 +9,11 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
 ### Implemented in code (verified with TypeScript, build, and mocked unit tests)
 - Electron desktop shell with context isolation, sandboxing, and no renderer Node access (`electron/main/index.ts`).
 - Narrow typed preload/IPC boundary (`electron/preload/index.ts`, `electron/shared/contracts.ts`) with live `sensing:snapshot` push updates.
-- Main-process `SmartSpectraAdapter` (`electron/main/SmartSpectraAdapter.ts`) wired against `@smartspectra/node-sdk@3.5.0` and `@smartspectra/node-sdk/messages`:
-  - Reads `PRESAGE_API_KEY` only in the Electron main process.
-  - Requests only `MetricType.PULSE_RATE`.
+- Main-process `SmartSpectraAdapter` (`electron/main/SmartSpectraAdapter.ts`) wired against `@smartspectra/node-sdk@3.6.0-rc.3` and `@smartspectra/node-sdk/messages`:
+  - Reads `PRESAGE_API_KEY` only in the Electron main process, from the process environment or an ignored local `.env` file.
+  - Uses the documented breathing and cardio metric bundles for RC3 device readiness, including pulse rate.
+  - Runs the RC3 device-readiness preflight and does not start measurement unless its verdict is `ready`.
+  - Reports per-metric status, including actionable no-face guidance.
   - Sets `enableTelemetry: false`.
   - Discovers Windows cameras via `SmartSpectraSDK.availableCameras()` and selects by ID via `CameraSelection.byId(...)` (supporting explicit selection in the UI when multiple cameras are present).
   - Decodes `cardio.pulseRate` via `decodeMetrics`, requiring explicit stability metadata (`stable === true`), rejecting confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM. Empty metrics events also clear any previously displayed reading.
@@ -20,7 +22,7 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
 - Unit tests in `tests/SmartSpectraAdapter.test.ts` covering valid readings, out-of-range BPM, low confidence, unstable readings, malformed/missing payloads, camera selection, SDK errors, and teardown (using a mocked SDK session).
 
 ### Not yet verified on physical hardware
-- **Real webcam acquisition on Windows 11 with a live `PRESAGE_API_KEY` has not yet been recorded.** Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
+- **Real webcam acquisition on Windows 11 with a live `PRESAGE_API_KEY` has not yet been recorded.** Device readiness requires network access to SmartSpectra; a blocked or inconclusive verdict prevents acquisition. Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
 
 ## Requirements
 
@@ -42,13 +44,15 @@ git --version
 npm install
 ```
 
-Set the API key only in the current PowerShell session (or your Windows user environment). Never commit it or paste it into source files:
+Set the API key in the current PowerShell session (or your Windows user environment):
 
 ```powershell
 $env:PRESAGE_API_KEY = "YOUR_ACTUAL_API_KEY"
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 npm run dev
 ```
+
+For local development, the main process also reads `PRESAGE_API_KEY` from a `.env` file in the project directory when the environment variable is unset. The file is git-ignored; never commit or paste a real key into source files or `VITE_*` variables.
 
 *(Clearing `ELECTRON_RUN_AS_NODE` is required if launching from a terminal inside an Electron-based IDE that inherits `ELECTRON_RUN_AS_NODE=1`.)*
 
@@ -86,7 +90,7 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 
 ## Definition of done for M0
 
-- SDK initializes on the target Windows 11 machine with the API key supplied through environment variables.
+- SDK readiness passes on the target Windows 11 machine with the API key supplied through environment variables or a local ignored `.env`.
 - Camera is discovered and selected using a verified camera ID.
 - A physical test produces a decoded pulse measurement and confidence value from SDK output.
 - UI displays only actual validated SDK data.
