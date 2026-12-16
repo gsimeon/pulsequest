@@ -564,6 +564,10 @@ export class SmartSpectraAdapter {
       }
 
       const cameraLabel = selectedCamera.name?.trim() || selectedCamera.id;
+      if (requestGeneration !== this.startRequestGeneration) {
+        return { ok: false, message: "Sensing start was cancelled." };
+      }
+      const generation = ++this.sessionGeneration;
       this.updateSnapshot({
         status: "discovering-camera",
         cameraLabel,
