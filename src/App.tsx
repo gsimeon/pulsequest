@@ -6,7 +6,8 @@ const initial: SensingSnapshot = {
   status: "not-configured",
   cameraLabel: null,
   reading: null,
-  message: "The sensing adapter is awaiting verified SmartSpectra integration."
+  message: "The sensing adapter is awaiting verified SmartSpectra integration.",
+  diagnostic: null
 };
 
 export default function App() {
@@ -29,9 +30,9 @@ export default function App() {
       if (discovered.length === 0) {
         setCameraNotice("No camera was found. Connect a webcam, then try refreshing or starting again.");
       }
-    } catch (error) {
+    } catch {
       setCameras([]);
-      setCameraNotice(`Could not list cameras: ${error instanceof Error ? error.message : String(error)}`);
+      setCameraNotice("Could not list cameras. Check camera permissions and try again.");
     }
   }
 
@@ -56,12 +57,12 @@ export default function App() {
       const result = await window.pulseQuest.startMeasurement(selectedCameraId || undefined);
       setSnapshot(await window.pulseQuest.getSnapshot());
       if (!result.ok) setSnapshot(current => ({ ...current, message: result.message }));
-    } catch (error) {
+    } catch {
       setSnapshot(current => ({
         ...current,
         status: "error",
         reading: null,
-        message: `Could not start sensing: ${error instanceof Error ? error.message : String(error)}`
+        message: "Could not start sensing. Review the desktop diagnostics and try again."
       }));
     } finally {
       setBusy(false);
@@ -76,12 +77,12 @@ export default function App() {
       if (!result.ok) {
         setSnapshot(current => ({ ...current, message: result.message }));
       }
-    } catch (error) {
+    } catch {
       setSnapshot(current => ({
         ...current,
         status: "error",
         reading: null,
-        message: `Could not stop sensing cleanly: ${error instanceof Error ? error.message : String(error)}`
+        message: "Could not confirm camera shutdown. Restart PulseQuest before trying again."
       }));
     } finally {
       setBusy(false);
@@ -112,10 +113,10 @@ export default function App() {
       </section>
 
       <section className="workspace">
-        <div className="panel sensing-panel">
+        <div className="panel sensing-panel" aria-labelledby="sensing-title">
           <div className="panel-heading">
-            <div><div className="section-kicker">01 / SENSING LINK</div><h2>Connect your signal</h2></div>
-            <span className={`status-chip ${snapshot.status === "error" ? "status-error" : ""}`}><span />{statusLabel}</span>
+            <div><div className="section-kicker">01 / SENSING LINK</div><h2 id="sensing-title">Connect your signal</h2></div>
+            <span className={`status-chip ${snapshot.status === "error" ? "status-error" : ""}`} role="status" aria-live="polite"><span aria-hidden="true" />{statusLabel}</span>
           </div>
           <div className="signal-display">
             <div className="pulse-orbit"><div className="pulse-core"><HeartPulse size={34} strokeWidth={1.6} /></div><span className="orbit orbit-one" /><span className="orbit orbit-two" /></div>
@@ -126,7 +127,13 @@ export default function App() {
             <div className="metric"><span>CONFIDENCE</span><strong>{snapshot.reading?.confidence != null ? `${Math.round(snapshot.reading.confidence * 100)}%` : "—"}</strong></div>
             <div className="metric"><span>VALIDATION</span><strong>{snapshot.reading ? "Reading received" : "Awaiting signal"}</strong></div>
           </div>
-          <div className="notice"><ShieldCheck size={17} /><span>{snapshot.message}</span></div>
+          <div className="notice" role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={17} aria-hidden="true" /><span>{snapshot.message}</span></div>
+          {snapshot.diagnostic && (
+            <p className="diagnostic-line">
+              Diagnostic: <code>{snapshot.diagnostic.stage}/{snapshot.diagnostic.code}</code>
+              {snapshot.diagnostic.retryable ? " — retry may be possible." : ""}
+            </p>
+          )}
           {cameraConsent && cameraNotice && <div className="notice" role="status">{cameraNotice}</div>}
           {cameraConsent && cameras.length === 1 && (
             <div className="camera-select-row"><span>CAMERA SOURCE</span><strong>{cameras[0].label}</strong></div>
@@ -162,13 +169,16 @@ export default function App() {
               }}
               disabled={busy || isActive}
             />
-            <span>I allow temporary webcam access for live pulse sensing (no raw video is saved or recorded).</span>
+            <span>
+              I allow temporary webcam access for live pulse sensing. Breathing and cardio metrics support device readiness;
+              only validated pulse is exposed to gameplay. Raw video is not saved or recorded.
+            </span>
           </label>
           <div className="actions">
             <button className="primary-button" onClick={start} disabled={busy || isActive || isTransitioning}><Play size={16} fill="currentColor" /> Start sensing</button>
             <button className="secondary-button" onClick={stop} disabled={busy || snapshot.status === "stopping" || (!isActive && snapshot.status !== "error")}><Square size={15} /> Stop</button>
           </div>
-          <p className="fine-print"><Camera size={13} /> After consent, PulseQuest lists available cameras. Video acquisition starts only when you choose Start sensing and is released on Stop.</p>
+          <p className="fine-print"><Camera size={13} aria-hidden="true" /> After consent, PulseQuest lists available cameras. Video acquisition starts only when you choose Start sensing and is released on Stop or session failure.</p>
         </div>
 
         <aside className="side-column">

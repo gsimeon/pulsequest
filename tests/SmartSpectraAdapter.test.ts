@@ -5,6 +5,7 @@ import {
   CameraSelection,
   MetricState,
   MetricType,
+  ProcessingStatus,
   SmartSpectraErrorCode,
   ValidationCode
 } from "@smartspectra/node-sdk";
@@ -179,7 +180,7 @@ describe("SmartSpectraAdapter", () => {
     const result = await adapter.start();
 
     expect(result.ok).toBe(false);
-    expect(adapter.getSnapshot().status).toBe("error");
+    expect(adapter.getSnapshot().status).toBe("not-configured");
     expect(adapter.getSnapshot().reading).toBeNull();
   });
 
@@ -223,6 +224,39 @@ describe("SmartSpectraAdapter", () => {
     expect(adapter.getSnapshot().message).toContain("no longer available");
   });
 
+  it("ignores callbacks from a previous session after restarting", async () => {
+    const first = createFakeSdk();
+    const second = createFakeSdk();
+    const sessions = [first.sdk, second.sdk];
+    let sessionIndex = 0;
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => sessions[sessionIndex++] ?? second.sdk,
+      decodeMetrics: () => ({
+        cardio: {
+          pulseRate: [{ value: 72, confidence: 80, stable: true }]
+        }
+      })
+    });
+
+    await adapter.start();
+    await adapter.stop();
+    await adapter.start();
+    const activeMessage = adapter.getSnapshot().message;
+
+    first.emit("metrics", Buffer.from([]), 1_700_000_000_000_000);
+    first.emit("error", SmartSpectraErrorCode.kNetworkError, "late error", true);
+
+    expect(adapter.getSnapshot().status).toBe("measuring");
+    expect(adapter.getSnapshot().reading).toBeNull();
+    expect(adapter.getSnapshot().message).toBe(activeMessage);
+    expect(second.sdk.stopAsync).not.toHaveBeenCalled();
+    await adapter.stop();
+  });
+
   it("configures telemetry opt-out, readiness metrics, and camera by discovered ID", async () => {
     const fake = createFakeSdk();
     const createSdk = vi.fn(() => fake.sdk);
@@ -262,6 +296,12 @@ describe("SmartSpectraAdapter", () => {
       confidence: 0.72,
       capturedAt: new Date(1_700_000_000_000).toISOString()
     });
+    expect(adapter.getGameSignal(1_700_000_000_000)).toEqual({
+      available: true,
+      normalizedIntensity: null,
+      confidence: 0.72,
+      timestamp: 1_700_000_000_000
+    });
 
     fake.emit("metricStatus", [
       {
@@ -272,6 +312,7 @@ describe("SmartSpectraAdapter", () => {
     ], 1_700_000_000_500_000);
     expect(adapter.getSnapshot().message).toContain("No face found");
     expect(adapter.getSnapshot().reading).toBeNull();
+    expect(adapter.getGameSignal(1_700_000_000_500).available).toBe(false);
 
     fake.emit("validationStatus", ValidationCode.kTooDark, 1_700_000_001_000_000, "Scene too dark");
     expect(adapter.getSnapshot().reading).toBeNull();
@@ -306,6 +347,11 @@ describe("SmartSpectraAdapter", () => {
       expect(fake.sdk.start).not.toHaveBeenCalled();
       expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
       expect(adapter.getSnapshot().message).toContain(`preflight did not pass (${verdict})`);
+      expect(adapter.getSnapshot().diagnostic).toEqual({
+        stage: "readiness",
+        code: `PREFLIGHT_${verdict.toUpperCase()}`,
+        retryable: verdict === "inconclusive"
+      });
     }
   );
 
@@ -364,8 +410,39 @@ describe("SmartSpectraAdapter", () => {
     await adapter.stop();
   });
 
-  it("handles SDK errors and releases resources on destroy", async () => {
+  it("reports SDK construction failures as redacted configuration diagnostics", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => {
+        throw Object.assign(new Error("PRESAGE_API_KEY=test-key"), {
+          code: SmartSpectraErrorCode.kConfigurationFailed,
+          retryable: false
+        });
+      }
+    });
+
+    const result = await adapter.start();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain("test-key");
+    expect(adapter.getSnapshot().diagnostic).toEqual({
+      stage: "configuration",
+      code: String(SmartSpectraErrorCode.kConfigurationFailed),
+      retryable: false
+    });
+    const diagnostic = JSON.parse(log.mock.calls[0]?.[0] as string) as { detail: string };
+    expect(diagnostic.detail).not.toContain("test-key");
+    expect(diagnostic.detail).toContain("[REDACTED]");
+    log.mockRestore();
+  });
+
+  it("preserves late SDK error details after a processing failure and releases resources", async () => {
     const fake = createFakeSdk();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const adapter = new SmartSpectraAdapter({
       getApiKey: () => "test-key",
       availableCameras: () => [
@@ -375,14 +452,93 @@ describe("SmartSpectraAdapter", () => {
     });
 
     await adapter.start();
-    fake.emit("error", SmartSpectraErrorCode.kAuthenticationFailed, "invalid key", false);
+    fake.emit("processingStatus", ProcessingStatus.kError);
+    fake.emit("error", SmartSpectraErrorCode.kNetworkError, "service unavailable", true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(adapter.getSnapshot().diagnostic).toEqual({
+      stage: "acquisition",
+      code: String(SmartSpectraErrorCode.kNetworkError),
+      retryable: true
+    });
+    expect(adapter.getSnapshot().message).toContain("Restore network access");
+    expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
+    expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(2);
+    log.mockRestore();
+  });
+
+  it("handles SDK errors and releases resources on destroy", async () => {
+    const fake = createFakeSdk();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    await adapter.start();
+    fake.emit("error", SmartSpectraErrorCode.kAuthenticationFailed, "Authorization failed for test-key", false);
+    await new Promise(resolve => setTimeout(resolve, 0));
 
     expect(adapter.getSnapshot().status).toBe("error");
     expect(adapter.getSnapshot().reading).toBeNull();
     expect(adapter.getSnapshot().message).toContain("authentication failed");
+    expect(adapter.getSnapshot().message).not.toContain("test-key");
+    expect(adapter.getSnapshot().diagnostic).toEqual({
+      stage: "acquisition",
+      code: String(SmartSpectraErrorCode.kAuthenticationFailed),
+      retryable: false
+    });
+    expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
+    expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
 
     await adapter.destroy();
     expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
     expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+    const diagnostic = JSON.parse(log.mock.calls[0]?.[0] as string) as {
+      stage: string;
+      sdkVersion: string;
+      cameraInitialized: boolean;
+      detail: string;
+    };
+    expect(diagnostic).toMatchObject({
+      stage: "acquisition",
+      sdkVersion: "3.6.0-rc.3",
+      cameraInitialized: true
+    });
+    expect(diagnostic.detail).toContain("[REDACTED]");
+    expect(diagnostic.detail).not.toContain("test-key");
+    log.mockRestore();
+  });
+
+  it("reports cleanup failures instead of claiming the camera was released", async () => {
+    const fake = createFakeSdk();
+    fake.sdk.stopAsync = vi.fn(async () => {
+      throw new Error("native stop failed");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    await adapter.start();
+    const result = await adapter.stop();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("could not be fully released");
+    expect(adapter.getSnapshot().diagnostic).toMatchObject({
+      stage: "shutdown",
+      code: "SDK_RELEASE_FAILED"
+    });
+    expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
   });
 });

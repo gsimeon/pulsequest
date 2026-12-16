@@ -16,8 +16,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
-    minWidth: 1100,
-    minHeight: 720,
+    minWidth: 760,
+    minHeight: 640,
     backgroundColor: "#f6f8fc",
     title: "PulseQuest",
     webPreferences: {
@@ -41,6 +41,7 @@ function createWindow() {
 
 ipcMain.handle("sensing:list-cameras", () => sensing.listCameras());
 ipcMain.handle("sensing:get-snapshot", () => sensing.getSnapshot());
+ipcMain.handle("sensing:get-game-signal", () => sensing.getGameSignal());
 ipcMain.handle("sensing:start", async (_event, cameraId?: unknown) =>
   sensing.start(typeof cameraId === "string" && cameraId.length > 0 ? cameraId : undefined)
 );

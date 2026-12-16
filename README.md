@@ -11,18 +11,23 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
 - Narrow typed preload/IPC boundary (`electron/preload/index.ts`, `electron/shared/contracts.ts`) with live `sensing:snapshot` push updates.
 - Main-process `SmartSpectraAdapter` (`electron/main/SmartSpectraAdapter.ts`) wired against `@smartspectra/node-sdk@3.6.0-rc.3` and `@smartspectra/node-sdk/messages`:
   - Reads `PRESAGE_API_KEY` only in the Electron main process, from the process environment or an ignored local `.env` file.
-  - Uses the documented breathing and cardio metric bundles for RC3 device readiness, including pulse rate.
+  - Requests breathing and cardio bundles for RC3 device readiness; only validated pulse is exposed to gameplay.
   - Runs the RC3 device-readiness preflight and does not start measurement unless its verdict is `ready`.
+  - Reports phase-aware, credential-redacted diagnostics to the Electron main-process log and safe recovery guidance to the UI.
   - Reports per-metric status, including actionable no-face guidance.
   - Sets `enableTelemetry: false`.
   - Discovers Windows cameras via `SmartSpectraSDK.availableCameras()` and selects by ID via `CameraSelection.byId(...)` (supporting explicit selection in the UI when multiple cameras are present).
   - Decodes `cardio.pulseRate` via `decodeMetrics`, requiring explicit stability metadata (`stable === true`), rejecting confidence `< 40%`, malformed/missing payloads, and readings outside the documented `40–110 BPM` operating range without fabricating BPM. Empty metrics events also clear any previously displayed reading.
   - Releases SDK resources via `stopAsync()` and `destroy()` on stop and app `before-quit`.
-- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent before camera discovery and acquisition, plus renderer-side IPC error handling.
-- Unit tests in `tests/SmartSpectraAdapter.test.ts` covering valid readings, out-of-range BPM, low confidence, unstable readings, malformed/missing payloads, camera selection, SDK errors, and teardown (using a mocked SDK session).
+- A pure game-signal contract (`electron/main/SignalProcessor.ts`) that expires validated pulse after 12 seconds and intentionally leaves `normalizedIntensity` null until a mapping is approved.
+- React/Vite sensing-status interface (`src/App.tsx`) with explicit webcam consent before camera discovery and acquisition, plus responsive layout, visible keyboard focus, and accessible status announcements.
+- Unit tests covering pulse validation, readiness gating, redacted diagnostics, cleanup errors, and signal freshness (`tests/SmartSpectraAdapter.test.ts`, `electron/main/SignalProcessor.test.ts`).
+- GitHub Actions CI for typecheck, unit tests, and production build (`.github/workflows/ci.yml`).
 
 ### Not yet verified on physical hardware
 - **Real webcam acquisition on Windows 11 with a live `PRESAGE_API_KEY` has not yet been recorded.** Device readiness requires network access to SmartSpectra; a blocked or inconclusive verdict prevents acquisition. Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
+- The game-facing signal contract reports availability and confidence only; `normalizedIntensity` is intentionally null pending an approved product mapping.
+- `npm audit` currently reports eight advisories. Available automatic fixes require major Electron and Vitest upgrades; these remain pending a separate compatibility decision.
 
 ## Requirements
 
@@ -36,6 +41,8 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
 ## Setup in PowerShell
 
 ```powershell
+
+The GitHub Actions workflow runs the same typecheck, unit tests, and build on Windows. It does not verify physical camera acquisition.powershell
 node -v
 npm -v
 git --version
@@ -77,6 +84,7 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 - Do not label a high or low pulse as good/bad.
 - The documented pulse result reflects a multi-second (~12-second) averaged window; do not design instant heartbeat-reactive mechanics.
 - Ask for explicit camera consent before acquisition.
+- Explain that RC3 requests breathing and cardio bundles for device readiness; only validated pulse is exposed to gameplay.
 - Do not record or save raw camera video.
 - Keep the API key in the Electron main process environment; never expose it to React or `VITE_*` variables.
 - Disable SDK telemetry (`enableTelemetry: false`), and note that server-authenticated SDK requests still require network communication with Presage authentication/processing services.
@@ -96,4 +104,5 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 - UI displays only actual validated SDK data.
 - Stop and shutdown release the camera/SDK resources.
 - Missing key, no camera, low confidence, out-of-range BPM, invalid payload, and SDK errors are handled without fake data.
+- The game signal becomes unavailable after 12 seconds without a fresh validated sample and never emits a fabricated intensity.
 - A concise test report documents versions, commands, evidence, and unresolved issues.

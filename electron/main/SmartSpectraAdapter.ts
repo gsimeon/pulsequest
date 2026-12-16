@@ -35,10 +35,14 @@ import { join } from "node:path";
 import {
   INITIAL_SNAPSHOT,
   type CameraOption,
+  type DiagnosticStage,
+  type GameSignal,
   type PulseReading,
+  type SensingDiagnostic,
   type SensingSnapshot,
   type StartResult
 } from "../shared/contracts";
+import { deriveGameSignal } from "./SignalProcessor";
 
 /**
  * Per SDK model card docs on `Cardio.pulseRate`, `stable` corresponds to
@@ -81,6 +85,8 @@ export interface SmartSpectraAdapterDeps {
   readinessMetrics: number[];
 }
 
+const SMARTSPECTRA_SDK_VERSION = "3.6.0-rc.3";
+
 function loadMainProcessApiKey(): string {
   const environmentKey = process.env.PRESAGE_API_KEY?.trim();
   if (environmentKey) return environmentKey;
@@ -102,6 +108,49 @@ const DEFAULT_DEPS: SmartSpectraAdapterDeps = {
   getApiKey: loadMainProcessApiKey,
   readinessMetrics: [...breathingMetrics, ...cardioMetrics]
 };
+
+function redactDiagnosticMessage(message: string, apiKey: string): string {
+  const withKeyRedacted = apiKey ? message.split(apiKey).join("[REDACTED]") : message;
+  return withKeyRedacted
+    .replace(/(PRESAGE_API_KEY\s*[=:]\s*)[^\s,;]+/gi, "$1[REDACTED]")
+    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,;]+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:api[_-]?key|access[_-]?token|token)=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/\s+/g, " ")
+    .slice(0, 500);
+}
+
+function logDiagnostic(
+  stage: DiagnosticStage,
+  code: unknown,
+  retryable: boolean,
+  cameraInitialized: boolean,
+  message: string,
+  apiKey: string
+): void {
+  console.error(JSON.stringify({
+    scope: "pulsequest.smartspectra",
+    timestamp: new Date().toISOString(),
+    stage,
+    code: String(code ?? "UNKNOWN"),
+    retryable,
+    sdkVersion: SMARTSPECTRA_SDK_VERSION,
+    cameraInitialized,
+    detail: redactDiagnosticMessage(message, apiKey)
+  }));
+}
+
+function getErrorCode(error: unknown): unknown {
+  return error && typeof error === "object" && "code" in error
+    ? (error as { code: unknown }).code
+    : "UNKNOWN";
+}
+
+function isRetryableError(error: unknown, fallback: boolean): boolean {
+  return error && typeof error === "object" && "retryable" in error &&
+    typeof (error as { retryable: unknown }).retryable === "boolean"
+    ? (error as { retryable: boolean }).retryable
+    : fallback;
+}
 
 function toFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
@@ -170,33 +219,30 @@ export function extractPulseReading(
   };
 }
 
-function formatSdkError(code: unknown, rawMessage?: string): string {
-  const detail = rawMessage?.trim();
-  const suffix = detail ? ` (${detail})` : "";
-
+function formatSdkError(code: unknown): string {
   switch (code) {
     case SmartSpectraErrorCode.kAuthenticationFailed:
-      return `Presage authentication failed. Verify PRESAGE_API_KEY is valid${suffix}.`;
+      return "Presage authentication failed. Verify the configured API key and network access.";
     case SmartSpectraErrorCode.kCreditExhausted:
-      return `Presage API credits exhausted for this key${suffix}.`;
+      return "Presage API credits are exhausted for this key. Check the account plan.";
     case SmartSpectraErrorCode.kMetricNotAuthorized:
-      return `Pulse rate metric is not authorized for this PRESAGE_API_KEY${suffix}.`;
+      return "Pulse-rate measurement is not authorized for this key. Check the account plan.";
     case SmartSpectraErrorCode.kInputUnavailable:
-      return `Selected camera is unavailable or already in use by another app${suffix}.`;
+      return "The selected camera is unavailable or already in use by another app.";
     case SmartSpectraErrorCode.kNetworkError:
     case SmartSpectraErrorCode.kServerError:
-      return `Network or server error communicating with Presage authentication/processing${suffix}.`;
+      return "Could not reach the SmartSpectra service. Restore network access and try again.";
     case SmartSpectraErrorCode.kSustainedLowFrameRate:
-      return `Camera frame rate stayed too low for reliable sensing${suffix}.`;
+      return "Camera frame rate stayed too low for reliable sensing. Close other camera-heavy apps.";
     case SmartSpectraErrorCode.kConfigurationFailed:
-      return `SmartSpectra configuration failed${suffix}.`;
+      return "SmartSpectra setup failed. Check SDK model prerequisites and try again.";
     default:
-      return detail || "SmartSpectra encountered an unexpected sensing error.";
+      return "SmartSpectra encountered an unexpected error. Check the desktop diagnostics before retrying.";
   }
 }
 
-function formatValidationHint(code: ValidationCodeValue, hint: string): string {
-  const trimmed = hint.trim();
+function formatValidationHint(code: ValidationCodeValue, hint: string, apiKey: string): string {
+  const trimmed = redactDiagnosticMessage(hint, apiKey).trim();
   if (trimmed) return trimmed;
 
   switch (code) {
@@ -229,11 +275,11 @@ function formatValidationHint(code: ValidationCodeValue, hint: string): string {
   }
 }
 
-function formatPulseMetricStatus(statuses: MetricStatus[]): string | null {
+function formatPulseMetricStatus(statuses: MetricStatus[], apiKey: string): string | null {
   const pulseStatus = statuses.find((status) => status.metric === MetricType.PULSE_RATE);
   if (!pulseStatus) return null;
 
-  const hint = pulseStatus.validation.hint;
+  const hint = redactDiagnosticMessage(pulseStatus.validation.hint, apiKey);
   switch (pulseStatus.state) {
     case MetricState.kPreparing:
       return "Preparing the pulse measurement...";
@@ -266,28 +312,93 @@ export class SmartSpectraAdapter {
   private readonly deps: SmartSpectraAdapterDeps;
   private readonly listeners = new Set<(snapshot: SensingSnapshot) => void>();
   private sdk: SmartSpectraSessionLike | null = null;
+  private activeApiKey = "";
+  private cameraInitialized = false;
   private sessionGeneration = 0;
   private transitionChain: Promise<void> = Promise.resolve();
   private snapshot: SensingSnapshot;
 
   constructor(deps: Partial<SmartSpectraAdapterDeps> = {}) {
     this.deps = { ...DEFAULT_DEPS, ...deps };
-    const hasKey = Boolean(this.deps.getApiKey());
+    let hasKey = false;
+    let configurationError: unknown = null;
+    try {
+      hasKey = Boolean(this.deps.getApiKey());
+    } catch (error) {
+      configurationError = error;
+      logDiagnostic(
+        "configuration",
+        "API_KEY_READ_FAILED",
+        true,
+        false,
+        error instanceof Error ? error.message : String(error),
+        ""
+      );
+    }
+
     this.snapshot = hasKey
       ? {
           ...INITIAL_SNAPSHOT,
           status: "idle",
-          message: "Ready. Confirm camera consent and click Start sensing."
+          message: "Ready. Confirm camera consent and click Start sensing.",
+          diagnostic: null
         }
+      : configurationError
+        ? {
+            ...INITIAL_SNAPSHOT,
+            status: "error",
+            message: "Could not read the local SmartSpectra API-key configuration.",
+            diagnostic: {
+              stage: "configuration",
+              code: "API_KEY_READ_FAILED",
+              retryable: true
+            }
+          }
       : {
           ...INITIAL_SNAPSHOT,
           status: "not-configured",
-          message: "PRESAGE_API_KEY is not set in this terminal session."
+          message: "PRESAGE_API_KEY is not configured. Follow the local setup instructions.",
+          diagnostic: {
+            stage: "configuration",
+            code: "API_KEY_MISSING",
+            retryable: true
+          }
         };
   }
 
   getSnapshot(): SensingSnapshot {
     return this.snapshot;
+  }
+
+  getGameSignal(nowMs = Date.now()): GameSignal {
+    return deriveGameSignal(this.snapshot.reading, nowMs);
+  }
+
+  private reportFailure(
+    stage: DiagnosticStage,
+    code: unknown,
+    retryable: boolean,
+    safeMessage: string,
+    rawMessage: string,
+    cameraLabel: string | null,
+    apiKey: string,
+    cameraInitialized = this.cameraInitialized
+  ): StartResult {
+    const codeString = String(code ?? "UNKNOWN");
+    logDiagnostic(stage, codeString, retryable, cameraInitialized, rawMessage, apiKey);
+    const diagnostic: SensingDiagnostic = {
+      stage,
+      code: codeString,
+      retryable
+    };
+    this.updateSnapshot({
+      status: "error",
+      cameraLabel,
+      reading: null,
+      message: safeMessage,
+      diagnostic
+    });
+    return { ok: false, message: safeMessage };
   }
 
   listCameras(): CameraOption[] {
@@ -296,7 +407,15 @@ export class SmartSpectraAdapter {
         id: camera.id,
         label: camera.name?.trim() || camera.id
       }));
-    } catch {
+    } catch (error) {
+      logDiagnostic(
+        "camera",
+        "CAMERA_DISCOVERY_FAILED",
+        true,
+        false,
+        error instanceof Error ? error.message : String(error),
+        ""
+      );
       return [];
     }
   }
@@ -310,12 +429,32 @@ export class SmartSpectraAdapter {
 
   async start(preferredCameraId?: string): Promise<StartResult> {
     return this.enqueue(async () => {
-      const apiKey = this.deps.getApiKey();
+      let apiKey: string;
+      try {
+        apiKey = this.deps.getApiKey();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return this.reportFailure(
+          "configuration",
+          "API_KEY_READ_FAILED",
+          true,
+          "Could not read the local SmartSpectra API-key configuration.",
+          detail,
+          null,
+          ""
+        );
+      }
+
       if (!apiKey) {
         this.updateSnapshot({
-          status: "error",
+          status: "not-configured",
           reading: null,
-          message: "PRESAGE_API_KEY is not set in this terminal session."
+          diagnostic: {
+            stage: "configuration",
+            code: "API_KEY_MISSING",
+            retryable: true
+          },
+          message: "PRESAGE_API_KEY is not configured. Follow the local setup instructions."
         });
         return { ok: false, message: this.snapshot.message };
       }
@@ -325,11 +464,24 @@ export class SmartSpectraAdapter {
       }
 
       this.sessionGeneration += 1;
-      await this.teardownSdk();
+      const previousSessionReleased = await this.teardownSdk();
+      if (!previousSessionReleased) {
+        return this.reportFailure(
+          "shutdown",
+          "PREVIOUS_SESSION_RELEASE_FAILED",
+          true,
+          "The previous sensing session did not shut down cleanly. Restart PulseQuest before retrying.",
+          "The previous SDK session could not be fully released.",
+          this.snapshot.cameraLabel,
+          apiKey,
+          false
+        );
+      }
 
       this.updateSnapshot({
         status: "discovering-camera",
         reading: null,
+        diagnostic: null,
         message: "Discovering available cameras..."
       });
 
@@ -337,39 +489,45 @@ export class SmartSpectraAdapter {
       try {
         cameras = this.deps.availableCameras();
       } catch (err) {
-        const message = `Camera discovery failed: ${err instanceof Error ? err.message : String(err)}`;
-        this.updateSnapshot({
-          status: "error",
-          cameraLabel: null,
-          reading: null,
-          message
-        });
-        return { ok: false, message };
+        return this.reportFailure(
+          "camera",
+          "CAMERA_DISCOVERY_FAILED",
+          true,
+          "Camera discovery failed. Check camera permissions and try again.",
+          err instanceof Error ? err.message : String(err),
+          null,
+          apiKey,
+          false
+        );
       }
 
       if (!Array.isArray(cameras) || cameras.length === 0) {
-        const message = "No camera detected. Connect a webcam and try again.";
-        this.updateSnapshot({
-          status: "error",
-          cameraLabel: null,
-          reading: null,
-          message
-        });
-        return { ok: false, message };
+        return this.reportFailure(
+          "camera",
+          "CAMERA_NOT_FOUND",
+          true,
+          "No camera detected. Connect a webcam and try again.",
+          "SmartSpectra returned no available cameras.",
+          null,
+          apiKey,
+          false
+        );
       }
 
       const selectedCamera = preferredCameraId
         ? cameras.find((camera) => camera.id === preferredCameraId)
         : cameras[0];
       if (!selectedCamera) {
-        const message = "Selected camera is no longer available. Refresh cameras and try again.";
-        this.updateSnapshot({
-          status: "error",
-          cameraLabel: null,
-          reading: null,
-          message
-        });
-        return { ok: false, message };
+        return this.reportFailure(
+          "camera",
+          "SELECTED_CAMERA_UNAVAILABLE",
+          true,
+          "Selected camera is no longer available. Refresh cameras and try again.",
+          "The selected camera ID was not present in the discovered camera list.",
+          null,
+          apiKey,
+          false
+        );
       }
 
       const cameraLabel = selectedCamera.name?.trim() || selectedCamera.id;
@@ -384,51 +542,85 @@ export class SmartSpectraAdapter {
           logLevel: SmartSpectraLogLevel.kWarning
         });
       } catch (err) {
-        const message = `Failed to initialize SmartSpectra SDK: ${err instanceof Error ? err.message : String(err)}`;
-        this.updateSnapshot({
-          status: "error",
+        const code = getErrorCode(err);
+        return this.reportFailure(
+          "configuration",
+          code,
+          isRetryableError(err, false),
+          formatSdkError(code),
+          err instanceof Error ? err.message : String(err),
           cameraLabel,
-          reading: null,
-          message
-        });
-        return { ok: false, message };
+          apiKey,
+          false
+        );
       }
 
+      let stage: DiagnosticStage = "camera";
+      let cameraInitialized = false;
       this.sdk = sdk;
-      this.attachSdkListeners(sdk, generation);
+      this.activeApiKey = apiKey;
+      this.attachSdkListeners(sdk, generation, apiKey, () => stage);
 
       try {
         sdk.useCamera(CameraSelection.byId(selectedCamera.id));
+        cameraInitialized = true;
+        this.cameraInitialized = true;
+        stage = "readiness";
         const readiness = await sdk.checkDeviceReadiness();
-        if (readiness.verdict !== "ready") {
-          this.sessionGeneration += 1;
-          await this.teardownSdk();
-          const message =
-            `SmartSpectra preflight did not pass (${readiness.verdict}). ` +
-            `${readiness.reason} Measurement was not started to avoid an SDK crash.`;
-          this.updateSnapshot({
-            status: "error",
-            cameraLabel,
-            reading: null,
-            message
-          });
-          return { ok: false, message };
+        if (generation !== this.sessionGeneration) {
+          return { ok: false, message: this.snapshot.message };
         }
 
+        if (readiness.verdict !== "ready") {
+          this.sessionGeneration += 1;
+          const released = await this.teardownSdk();
+          const readinessMessage = readiness.verdict === "blocked"
+            ? "SmartSpectra preflight did not pass (blocked). Check SDK model prerequisites, then try again."
+            : "SmartSpectra preflight did not pass (inconclusive). Restore network access and try again.";
+          const message = released
+            ? `${readinessMessage} Measurement was not started.`
+            : `${readinessMessage} Camera cleanup could not be verified; restart PulseQuest.`;
+          return this.reportFailure(
+            "readiness",
+            `PREFLIGHT_${readiness.verdict.toUpperCase()}`,
+            readiness.verdict === "inconclusive",
+            message,
+            readiness.reason,
+            cameraLabel,
+            apiKey,
+            cameraInitialized
+          );
+        }
+
+        if (generation !== this.sessionGeneration) {
+          return { ok: false, message: this.snapshot.message };
+        }
+
+        stage = "acquisition";
         sdk.start();
       } catch (err) {
-        const code = err && typeof err === "object" && "code" in err ? (err as { code: unknown }).code : undefined;
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        const message = formatSdkError(code, rawMsg);
+        const code = getErrorCode(err);
         this.sessionGeneration += 1;
-        await this.teardownSdk();
-        this.updateSnapshot({
-          status: "error",
+        const released = await this.teardownSdk();
+        const baseMessage = formatSdkError(code);
+        const safeMessage = released
+          ? baseMessage
+          : `${baseMessage} Camera cleanup could not be verified; restart PulseQuest.`;
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        return this.reportFailure(
+          stage,
+          code,
+          isRetryableError(err, stage !== "camera"),
+          safeMessage,
+          rawMessage,
           cameraLabel,
-          reading: null,
-          message
-        });
-        return { ok: false, message };
+          apiKey,
+          cameraInitialized
+        );
+      }
+
+      if (generation !== this.sessionGeneration) {
+        return { ok: false, message: this.snapshot.message };
       }
 
       const message = "Camera active. Hold still in even lighting while pulse signal stabilizes...";
@@ -436,6 +628,7 @@ export class SmartSpectraAdapter {
         status: "measuring",
         cameraLabel,
         reading: null,
+        diagnostic: null,
         message
       });
       return { ok: true, message };
@@ -447,11 +640,25 @@ export class SmartSpectraAdapter {
       this.sessionGeneration += 1;
 
       if (!this.sdk) {
-        const hasKey = Boolean(this.deps.getApiKey());
+        let hasKey: boolean;
+        try {
+          hasKey = Boolean(this.deps.getApiKey());
+        } catch (error) {
+          return this.reportFailure(
+            "configuration",
+            "API_KEY_READ_FAILED",
+            true,
+            "Could not read the local SmartSpectra API-key configuration.",
+            error instanceof Error ? error.message : String(error),
+            null,
+            ""
+          );
+        }
         const message = hasKey ? "Measurement stopped." : "PRESAGE_API_KEY is not set in this terminal session.";
         this.updateSnapshot({
           status: hasKey ? "idle" : "not-configured",
           reading: null,
+          diagnostic: null,
           message
         });
         return { ok: true, message };
@@ -459,15 +666,28 @@ export class SmartSpectraAdapter {
 
       this.updateSnapshot({
         status: "stopping",
+        reading: null,
         message: "Stopping camera acquisition..."
       });
 
-      await this.teardownSdk();
+      const released = await this.teardownSdk();
+      if (!released) {
+        return this.reportFailure(
+          "shutdown",
+          "SDK_RELEASE_FAILED",
+          true,
+          "The camera could not be fully released. Restart PulseQuest before trying again.",
+          "One or more SDK cleanup operations failed.",
+          this.snapshot.cameraLabel,
+          ""
+        );
+      }
 
       const message = "Measurement stopped. Camera released.";
       this.updateSnapshot({
         status: "idle",
         reading: null,
+        diagnostic: null,
         message
       });
       return { ok: true, message };
@@ -481,7 +701,12 @@ export class SmartSpectraAdapter {
     });
   }
 
-  private attachSdkListeners(sdk: SmartSpectraSessionLike, generation: number): void {
+  private attachSdkListeners(
+    sdk: SmartSpectraSessionLike,
+    generation: number,
+    apiKey: string,
+    getCurrentStage: () => DiagnosticStage
+  ): void {
     sdk.on("processingStatus", (status) => {
       if (generation !== this.sessionGeneration) return;
 
@@ -496,7 +721,7 @@ export class SmartSpectraAdapter {
           break;
         case ProcessingStatus.kStopping:
           if (this.snapshot.status !== "error") {
-            this.updateSnapshot({ status: "stopping" });
+            this.updateSnapshot({ status: "stopping", reading: null });
           }
           break;
         case ProcessingStatus.kIdle:
@@ -509,10 +734,14 @@ export class SmartSpectraAdapter {
           }
           break;
         case ProcessingStatus.kError:
-          this.updateSnapshot({
-            status: "error",
-            reading: null
-          });
+          this.handleAsyncSdkFailure(
+            generation,
+            getCurrentStage(),
+            "SDK_PROCESSING_FAILED",
+            true,
+            "SmartSpectra processing entered an error state.",
+            apiKey
+          );
           break;
       }
     });
@@ -532,7 +761,7 @@ export class SmartSpectraAdapter {
 
       this.updateSnapshot({
         reading: null,
-        message: formatValidationHint(code, hint)
+        message: formatValidationHint(code, hint, apiKey)
       });
     });
 
@@ -540,7 +769,7 @@ export class SmartSpectraAdapter {
       if (generation !== this.sessionGeneration) return;
       if (this.snapshot.status !== "measuring") return;
 
-      const message = formatPulseMetricStatus(statuses);
+      const message = formatPulseMetricStatus(statuses, apiKey);
       if (message) {
         this.updateSnapshot({
           reading: null,
@@ -556,7 +785,15 @@ export class SmartSpectraAdapter {
       let decoded: Partial<DecodedMetrics>;
       try {
         decoded = this.deps.decodeMetrics(buf);
-      } catch {
+      } catch (error) {
+        logDiagnostic(
+          "acquisition",
+          "METRICS_DECODE_FAILED",
+          true,
+          this.cameraInitialized,
+          error instanceof Error ? error.message : String(error),
+          apiKey
+        );
         this.updateSnapshot({
           reading: null,
           message: "Received malformed metrics payload from SmartSpectra."
@@ -596,31 +833,106 @@ export class SmartSpectraAdapter {
       }
     });
 
-    sdk.on("error", (code, message) => {
-      if (generation !== this.sessionGeneration) return;
-      this.updateSnapshot({
-        status: "error",
-        reading: null,
-        message: formatSdkError(code, message)
-      });
+    sdk.on("error", (code, message, retryable) => {
+      if (
+        generation !== this.sessionGeneration &&
+        generation + 1 === this.sessionGeneration &&
+        this.snapshot.status === "error" &&
+        this.snapshot.diagnostic?.code === "SDK_PROCESSING_FAILED"
+      ) {
+        const stage = getCurrentStage();
+        logDiagnostic(stage, code, retryable, this.cameraInitialized, message, apiKey);
+        this.updateSnapshot({
+          message: formatSdkError(code),
+          diagnostic: {
+            stage,
+            code: String(code ?? "UNKNOWN"),
+            retryable
+          }
+        });
+        return;
+      }
+      this.handleAsyncSdkFailure(generation, getCurrentStage(), code, retryable, message, apiKey);
     });
   }
 
-  private async teardownSdk(): Promise<void> {
-    const activeSdk = this.sdk;
-    this.sdk = null;
-    if (!activeSdk) return;
+  private handleAsyncSdkFailure(
+    generation: number,
+    stage: DiagnosticStage,
+    code: unknown,
+    retryable: boolean,
+    rawMessage: string,
+    apiKey: string
+  ): void {
+    if (generation !== this.sessionGeneration) return;
 
+    const safeMessage = formatSdkError(code);
+    const diagnostic: SensingDiagnostic = {
+      stage,
+      code: String(code ?? "UNKNOWN"),
+      retryable
+    };
+    logDiagnostic(stage, code, retryable, this.cameraInitialized, rawMessage, apiKey);
+    const errorGeneration = ++this.sessionGeneration;
+    this.updateSnapshot({
+      status: "error",
+      reading: null,
+      message: safeMessage,
+      diagnostic
+    });
+    void this.enqueue(async () => {
+      if (errorGeneration !== this.sessionGeneration) return;
+      const released = await this.teardownSdk();
+      if (!released) {
+        this.updateSnapshot({
+          message: `${safeMessage} Camera cleanup could not be verified; restart PulseQuest.`,
+          diagnostic: {
+            stage: "shutdown",
+            code: "SDK_RELEASE_FAILED",
+            retryable: true
+          }
+        });
+      }
+    });
+  }
+
+  private async teardownSdk(): Promise<boolean> {
+    const activeSdk = this.sdk;
+    const apiKey = this.activeApiKey;
+    const cameraInitialized = this.cameraInitialized;
+    this.sdk = null;
+    this.activeApiKey = "";
+    this.cameraInitialized = false;
+    if (!activeSdk) return true;
+
+    let released = true;
     try {
       await activeSdk.stopAsync();
-    } catch {
-      // Best-effort drain before destroy().
+    } catch (error) {
+      released = false;
+      logDiagnostic(
+        "shutdown",
+        "SDK_STOP_FAILED",
+        true,
+        cameraInitialized,
+        error instanceof Error ? error.message : String(error),
+        apiKey
+      );
     }
     try {
       await activeSdk.destroy();
-    } catch {
-      // Ensure teardown never throws during stop/shutdown.
+    } catch (error) {
+      released = false;
+      logDiagnostic(
+        "shutdown",
+        "SDK_DESTROY_FAILED",
+        true,
+        cameraInitialized,
+        error instanceof Error ? error.message : String(error),
+        apiKey
+      );
     }
+    return released;
   }
 
   private updateSnapshot(patch: Partial<SensingSnapshot>): void {
