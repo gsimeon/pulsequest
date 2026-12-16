@@ -458,6 +458,7 @@ export class SmartSpectraAdapter {
 
   async start(preferredCameraId?: string): Promise<StartResult> {
     return this.enqueue(async () => {
+      const generation = ++this.sessionGeneration;
       let apiKey: string;
       try {
         apiKey = this.deps.getApiKey();
@@ -492,8 +493,10 @@ export class SmartSpectraAdapter {
         return { ok: true, message: this.snapshot.message };
       }
 
-      this.sessionGeneration += 1;
       const previousSessionReleased = await this.teardownSdk();
+      if (generation !== this.sessionGeneration) {
+        return { ok: false, message: "Sensing start was cancelled." };
+      }
       if (!previousSessionReleased) {
         return this.reportFailure(
           "shutdown",
@@ -560,7 +563,6 @@ export class SmartSpectraAdapter {
       }
 
       const cameraLabel = selectedCamera.name?.trim() || selectedCamera.id;
-      const generation = (this.sessionGeneration += 1);
       this.updateSnapshot({
         status: "discovering-camera",
         cameraLabel,
@@ -640,6 +642,9 @@ export class SmartSpectraAdapter {
         stage = "acquisition";
         sdk.start();
       } catch (err) {
+        if (generation !== this.sessionGeneration) {
+          return { ok: false, message: "Sensing start was cancelled." };
+        }
         const code = getErrorCode(err);
         this.sessionGeneration += 1;
         const released = await this.teardownSdk();
@@ -677,9 +682,10 @@ export class SmartSpectraAdapter {
   }
 
   async stop(): Promise<StartResult> {
+    // Invalidate an in-flight readiness check immediately, before this operation
+    // waits behind the serialized start transition.
+    this.sessionGeneration += 1;
     return this.enqueue(async () => {
-      this.sessionGeneration += 1;
-
       if (!this.sdk) {
         let hasKey: boolean;
         try {
@@ -736,8 +742,9 @@ export class SmartSpectraAdapter {
   }
 
   async destroy(): Promise<void> {
+    // App shutdown must also cancel a start that is awaiting SDK readiness.
+    this.sessionGeneration += 1;
     await this.enqueue(async () => {
-      this.sessionGeneration += 1;
       await this.teardownSdk();
     });
   }
