@@ -597,4 +597,51 @@ describe("SmartSpectraAdapter", () => {
     expect(log).toHaveBeenCalled();
     log.mockRestore();
   });
+  it("allows Stop to cancel a pending readiness check and release the SDK", async () => {
+    const fake = createFakeSdk();
+    let resolveReadiness!: (
+      result: Awaited<ReturnType<SmartSpectraSessionLike["checkDeviceReadiness"]>>
+    ) => void;
+    let signalReadinessStarted!: () => void;
+    const readinessStarted = new Promise<void>((resolve) => {
+      signalReadinessStarted = resolve;
+    });
+    const readiness = new Promise<
+      Awaited<ReturnType<SmartSpectraSessionLike["checkDeviceReadiness"]>>
+    >((resolve) => {
+      resolveReadiness = resolve;
+    });
+    fake.sdk.checkDeviceReadiness = vi.fn(() => {
+      signalReadinessStarted();
+      return readiness;
+    });
+
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    const starting = adapter.start();
+    await readinessStarted;
+
+    // Stop must invalidate the pending start immediately, even though its
+    // cleanup operation is serialized behind that start transition.
+    const stopping = adapter.stop();
+    resolveReadiness({ verdict: "ready", reason: "Device is ready." });
+
+    const [startResult, stopResult] = await Promise.all([starting, stopping]);
+
+    expect(startResult.ok).toBe(false);
+    expect(startResult.message).toContain("cancelled");
+    expect(stopResult.ok).toBe(true);
+    expect(fake.sdk.start).not.toHaveBeenCalled();
+    expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
+    expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+    expect(adapter.getSnapshot().status).toBe("idle");
+    expect(adapter.getSnapshot().reading).toBeNull();
+  });
+
 });
