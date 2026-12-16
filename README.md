@@ -40,9 +40,9 @@ This is a local-first Electron + React + Vite + TypeScript application for the P
 
 ## Setup in PowerShell
 
-```powershell
+The GitHub Actions workflow runs the same typecheck, unit tests, and build on Windows. It does not verify physical camera acquisition.
 
-The GitHub Actions workflow runs the same typecheck, unit tests, and build on Windows. It does not verify physical camera acquisition.powershell
+```powershell
 node -v
 npm -v
 git --version

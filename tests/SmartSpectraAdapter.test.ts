@@ -207,10 +207,13 @@ describe("SmartSpectraAdapter", () => {
       createSdk: () => fake.sdk
     });
 
-    expect(adapter.listCameras()).toEqual([
-      { id: "cam-win-0", label: "Integrated Webcam" },
-      { id: "cam-win-1", label: "USB Studio Cam" }
-    ]);
+    expect(adapter.listCameras()).toEqual({
+      ok: true,
+      cameras: [
+        { id: "cam-win-0", label: "Integrated Webcam" },
+        { id: "cam-win-1", label: "USB Studio Cam" }
+      ]
+    });
 
     const selectedStart = await adapter.start("cam-win-1");
     expect(selectedStart.ok).toBe(true);
@@ -222,6 +225,59 @@ describe("SmartSpectraAdapter", () => {
     expect(missingStart.ok).toBe(false);
     expect(adapter.getSnapshot().status).toBe("error");
     expect(adapter.getSnapshot().message).toContain("no longer available");
+  });
+
+  it("reports readiness as a separate progress state", async () => {
+    const fake = createFakeSdk();
+    const ready = { verdict: "ready" as const, reason: "Device is ready." };
+    let resolveReadiness!: (result: typeof ready) => void;
+    const readiness = new Promise<typeof ready>((resolve) => {
+      resolveReadiness = resolve;
+    });
+    fake.sdk.checkDeviceReadiness = vi.fn(() => readiness);
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    const starting = adapter.start();
+    await vi.waitFor(() => {
+      expect(adapter.getSnapshot().status).toBe("checking-readiness");
+    });
+    expect(adapter.getSnapshot().message).toContain("Checking device readiness");
+
+    resolveReadiness(ready);
+    expect((await starting).ok).toBe(true);
+    await adapter.stop();
+  });
+
+  it("distinguishes no cameras from camera discovery failures", () => {
+    const noCameras = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => []
+    });
+    const discoveryFailure = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      availableCameras: () => {
+        throw new Error("private SDK detail");
+      }
+    });
+
+    expect(noCameras.listCameras()).toMatchObject({
+      ok: false,
+      reason: "no-cameras",
+      diagnostic: { stage: "camera", code: "CAMERA_NOT_FOUND", retryable: true }
+    });
+    const discoveryResult = discoveryFailure.listCameras();
+    expect(discoveryResult).toMatchObject({
+      ok: false,
+      reason: "discovery-failed",
+      diagnostic: { stage: "camera", code: "CAMERA_DISCOVERY_FAILED", retryable: true }
+    });
+    expect(JSON.stringify(discoveryResult)).not.toContain("private SDK detail");
   });
 
   it("ignores callbacks from a previous session after restarting", async () => {

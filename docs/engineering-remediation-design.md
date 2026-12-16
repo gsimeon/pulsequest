@@ -30,6 +30,7 @@
 | Expire signal availability after 12 seconds without a fresh validated sample; explicit SDK loss clears immediately. | Keep the last value indefinitely; choose a longer timeout. | User-selected freshness boundary; stale values must not continue influencing gameplay. |
 | Add CI for typecheck, unit/integration tests, and build; keep hardware testing manual. | Treat mocked tests as hardware proof. | CI cannot verify the user's physical camera or service access. |
 | Audit dependencies before updating; apply only clearly compatible fixes. | Run forced major upgrades. | Reduces advisory risk while protecting Electron/native SDK compatibility. |
+| Represent camera discovery as a typed result that distinguishes no camera from discovery failure. | Return an empty array for both cases; rely on thrown IPC errors. | Preserves actionable recovery guidance across the Electron boundary without relying on exception serialization. |
 
 ## Design
 
@@ -61,6 +62,10 @@ Update the M0 checklist and README to RC3, readiness behavior, the purpose of re
 ### CI and dependency maintenance
 
 Add GitHub Actions for dependency installation, typecheck, unit/integration tests, and production build. Run a fresh `npm audit`, identify direct/transitive advisories, and update only compatible dependencies with focused checks. Leave breaking major upgrades for separate approval. CI must label hardware verification as manual and outstanding.
+
+### Camera discovery and readiness feedback
+
+Return camera discovery as a typed result that distinguishes an empty device list from an SDK or permission failure. Keep the result safe for renderer IPC, expose a stable diagnostic code and actionable retry guidance, and never forward raw SDK exception text. Show camera connection and readiness checks as separate progress states. Explain that SDK confidence is technical signal quality, not a health or fitness score.
 
 ## Non-functional requirements
 

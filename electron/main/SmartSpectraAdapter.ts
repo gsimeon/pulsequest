@@ -34,7 +34,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   INITIAL_SNAPSHOT,
-  type CameraOption,
+  type CameraDiscoveryResult,
   type DiagnosticStage,
   type GameSignal,
   type PulseReading,
@@ -401,22 +401,51 @@ export class SmartSpectraAdapter {
     return { ok: false, message: safeMessage };
   }
 
-  listCameras(): CameraOption[] {
+  listCameras(): CameraDiscoveryResult {
     try {
-      return this.deps.availableCameras().map((camera) => ({
-        id: camera.id,
-        label: camera.name?.trim() || camera.id
-      }));
-    } catch (error) {
+      const cameras = this.deps.availableCameras();
+      if (!Array.isArray(cameras) || cameras.length === 0) {
+        const message = "Connect or enable a webcam, then retry camera discovery.";
+        const diagnostic: SensingDiagnostic = {
+          stage: "camera",
+          code: "CAMERA_NOT_FOUND",
+          retryable: true
+        };
+        logDiagnostic(
+          diagnostic.stage,
+          diagnostic.code,
+          diagnostic.retryable,
+          false,
+          "SmartSpectra returned no available cameras.",
+          ""
+        );
+        return { ok: false, reason: "no-cameras", message, diagnostic };
+      }
+
+      return {
+        ok: true,
+        cameras: cameras.map((camera) => ({
+          id: camera.id,
+          label: camera.name?.trim() || camera.id
+        }))
+      };
+    } catch {
+      const message =
+        "Check Windows camera privacy permissions, close other camera apps, and retry.";
+      const diagnostic: SensingDiagnostic = {
+        stage: "camera",
+        code: "CAMERA_DISCOVERY_FAILED",
+        retryable: true
+      };
       logDiagnostic(
-        "camera",
-        "CAMERA_DISCOVERY_FAILED",
-        true,
+        diagnostic.stage,
+        diagnostic.code,
+        diagnostic.retryable,
         false,
-        error instanceof Error ? error.message : String(error),
+        "SmartSpectra camera discovery raised an error.",
         ""
       );
-      return [];
+      return { ok: false, reason: "discovery-failed", message, diagnostic };
     }
   }
 
@@ -532,6 +561,12 @@ export class SmartSpectraAdapter {
 
       const cameraLabel = selectedCamera.name?.trim() || selectedCamera.id;
       const generation = (this.sessionGeneration += 1);
+      this.updateSnapshot({
+        status: "discovering-camera",
+        cameraLabel,
+        reading: null,
+        message: "Camera found. Connecting to the selected camera..."
+      });
 
       let sdk: SmartSpectraSessionLike;
       try {
@@ -566,6 +601,12 @@ export class SmartSpectraAdapter {
         cameraInitialized = true;
         this.cameraInitialized = true;
         stage = "readiness";
+        this.updateSnapshot({
+          status: "checking-readiness",
+          cameraLabel,
+          reading: null,
+          message: "Camera connected. Checking device readiness..."
+        });
         const readiness = await sdk.checkDeviceReadiness();
         if (generation !== this.sessionGeneration) {
           return { ok: false, message: this.snapshot.message };

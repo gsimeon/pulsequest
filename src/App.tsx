@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Activity, Camera, CircleHelp, Compass, HeartPulse, Play, ShieldCheck, Square } from "lucide-react";
-import type { CameraOption, SensingSnapshot } from "../electron/shared/contracts";
+import type { CameraDiscoveryResult, CameraOption, SensingSnapshot } from "../electron/shared/contracts";
 
 const initial: SensingSnapshot = {
   status: "not-configured",
@@ -12,27 +12,37 @@ const initial: SensingSnapshot = {
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<SensingSnapshot>(initial);
-  const [cameras, setCameras] = useState<CameraOption[]>([]);
+  const [cameraDiscovery, setCameraDiscovery] = useState<CameraDiscoveryResult | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [cameraConsent, setCameraConsent] = useState(false);
-  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
+  const cameras = cameraDiscovery?.ok ? cameraDiscovery.cameras : [];
 
   async function refreshCameras() {
-    setCameraNotice(null);
     try {
-      const discovered = await window.pulseQuest.listCameras();
-      setCameras(discovered);
-      setSelectedCameraId(current => {
-        if (current && discovered.some(cam => cam.id === current)) return current;
-        return discovered[0]?.id ?? "";
-      });
-      if (discovered.length === 0) {
-        setCameraNotice("No camera was found. Connect a webcam, then try refreshing or starting again.");
+      const result = await window.pulseQuest.listCameras();
+      setCameraDiscovery(result);
+      if (!result.ok) {
+        setSelectedCameraId("");
+        return;
       }
+
+      setSelectedCameraId(current => {
+        if (current && result.cameras.some(cam => cam.id === current)) return current;
+        return result.cameras[0]?.id ?? "";
+      });
     } catch {
-      setCameras([]);
-      setCameraNotice("Could not list cameras. Check camera permissions and try again.");
+      setSelectedCameraId("");
+      setCameraDiscovery({
+        ok: false,
+        reason: "discovery-failed",
+        message: "Could not contact the desktop sensing process. Restart PulseQuest if this continues.",
+        diagnostic: {
+          stage: "camera",
+          code: "CAMERA_DISCOVERY_IPC_FAILED",
+          retryable: true
+        }
+      });
     }
   }
 
@@ -89,12 +99,19 @@ export default function App() {
     }
   }
 
-  const isTransitioning = snapshot.status === "discovering-camera" || snapshot.status === "stopping";
-  const isActive = snapshot.status === "measuring" || snapshot.status === "discovering-camera";
+  const isTransitioning =
+    snapshot.status === "discovering-camera" ||
+    snapshot.status === "checking-readiness" ||
+    snapshot.status === "stopping";
+  const isActive =
+    snapshot.status === "measuring" ||
+    snapshot.status === "discovering-camera" ||
+    snapshot.status === "checking-readiness";
 
   const statusLabel =
     snapshot.status === "measuring" ? "Measuring" :
     snapshot.status === "discovering-camera" ? "Connecting camera" :
+    snapshot.status === "checking-readiness" ? "Checking readiness" :
     snapshot.status === "stopping" ? "Stopping" :
     snapshot.status === "error" ? "Needs attention" :
     snapshot.status === "idle" ? "Ready" : "Setup pending";
@@ -127,6 +144,7 @@ export default function App() {
             <div className="metric"><span>CONFIDENCE</span><strong>{snapshot.reading?.confidence != null ? `${Math.round(snapshot.reading.confidence * 100)}%` : "—"}</strong></div>
             <div className="metric"><span>VALIDATION</span><strong>{snapshot.reading ? "Reading received" : "Awaiting signal"}</strong></div>
           </div>
+          <p className="confidence-explainer">Confidence reflects technical signal quality, not health or fitness.</p>
           <div className="notice" role="status" aria-live="polite" aria-atomic="true"><ShieldCheck size={17} aria-hidden="true" /><span>{snapshot.message}</span></div>
           {snapshot.diagnostic && (
             <p className="diagnostic-line">
@@ -134,7 +152,18 @@ export default function App() {
               {snapshot.diagnostic.retryable ? " — retry may be possible." : ""}
             </p>
           )}
-          {cameraConsent && cameraNotice && <div className="notice" role="status">{cameraNotice}</div>}
+          {cameraConsent && cameraDiscovery && !cameraDiscovery.ok && (
+            <div className="notice camera-notice" role="alert" aria-atomic="true">
+              <span>
+                <strong>{cameraDiscovery.reason === "no-cameras" ? "No camera found. " : "Camera discovery failed. "}</strong>
+                {cameraDiscovery.message}
+                <small>Diagnostic: <code>{cameraDiscovery.diagnostic.stage}/{cameraDiscovery.diagnostic.code}</code></small>
+              </span>
+              <button className="camera-retry" type="button" onClick={refreshCameras} disabled={busy}>
+                Retry discovery
+              </button>
+            </div>
+          )}
           {cameraConsent && cameras.length === 1 && (
             <div className="camera-select-row"><span>CAMERA SOURCE</span><strong>{cameras[0].label}</strong></div>
           )}
@@ -162,8 +191,7 @@ export default function App() {
                 if (consented) {
                   void refreshCameras();
                 } else {
-                  setCameras([]);
-                  setCameraNotice(null);
+                  setCameraDiscovery(null);
                   setSelectedCameraId("");
                 }
               }}

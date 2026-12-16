@@ -61,6 +61,40 @@ footer {
   color: #384663;
 }
 
+.confidence-explainer {
+  margin: -8px 0 14px;
+  color: var(--text-muted-accessible);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.camera-notice {
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 12px;
+  color: var(--status-negative);
+}
+
+.camera-notice small {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-muted-accessible);
+}
+
+.camera-notice code {
+  overflow-wrap: anywhere;
+}
+
+.camera-retry {
+  flex: none;
+  border: 1px solid #dfe5ef;
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: #fff;
+  color: #384663;
+  font: inherit;
+}
+
 :where(a, button, input, select):focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 3px;
@@ -113,6 +147,15 @@ button:disabled {
 
   .sensing-panel {
     padding: 20px 18px;
+  }
+
+  .camera-notice {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .camera-retry {
+    align-self: flex-end;
   }
 
   .panel-heading {

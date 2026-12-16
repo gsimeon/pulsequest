@@ -2,6 +2,7 @@ export type SensingStatus =
   | "not-configured"
   | "idle"
   | "discovering-camera"
+  | "checking-readiness"
   | "measuring"
   | "stopping"
   | "error";
@@ -45,13 +46,22 @@ export interface CameraOption {
   label: string;
 }
 
+export type CameraDiscoveryResult =
+  | { ok: true; cameras: CameraOption[] }
+  | {
+      ok: false;
+      reason: "no-cameras" | "discovery-failed";
+      message: string;
+      diagnostic: SensingDiagnostic;
+    };
+
 export interface StartResult {
   ok: boolean;
   message: string;
 }
 
 export interface PulseQuestBridge {
-  listCameras: () => Promise<CameraOption[]>;
+  listCameras: () => Promise<CameraDiscoveryResult>;
   getSnapshot: () => Promise<SensingSnapshot>;
   getGameSignal: () => Promise<GameSignal>;
   startMeasurement: (cameraId?: string) => Promise<StartResult>;
