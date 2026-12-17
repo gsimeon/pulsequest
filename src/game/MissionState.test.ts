@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   advanceMission,
   createMissionState,
+  getMissionStage,
   MAX_MISSION_DELTA_SECONDS,
   MISSION_CHARGE_DURATION_SECONDS,
+  MISSION_STAGES,
   replayMission,
   startMission
 } from "./MissionState";
@@ -50,5 +52,13 @@ describe("mission state", () => {
 
   it("replays from zero without relying on sensor state", () => {
     expect(replayMission()).toEqual({ phase: "playing", energy: 0 });
+  });
+
+  it("returns stable awakening stages at the mission thresholds", () => {
+    expect(getMissionStage(createMissionState()).id).toBe("dormant");
+    expect(getMissionStage({ phase: "playing", energy: 1 / 3 }).id).toBe("stirring");
+    expect(getMissionStage({ phase: "playing", energy: 2 / 3 }).id).toBe("radiant");
+    expect(getMissionStage({ phase: "complete", energy: 1 }).id).toBe("awakened");
+    expect(MISSION_STAGES).toHaveLength(4);
   });
 });

@@ -83,6 +83,8 @@ export interface SmartSpectraAdapterDeps {
   decodeMetrics: (buf: Buffer) => Partial<DecodedMetrics>;
   getApiKey: () => string;
   readinessMetrics: number[];
+  readinessTimeoutMs: number;
+  cleanupTimeoutMs: number;
 }
 
 const SMARTSPECTRA_SDK_VERSION = "3.6.0-rc.3";
@@ -106,7 +108,9 @@ const DEFAULT_DEPS: SmartSpectraAdapterDeps = {
   createSdk: (options) => new SmartSpectraSDK(options),
   decodeMetrics: (buf) => decodeMetrics(buf),
   getApiKey: loadMainProcessApiKey,
-  readinessMetrics: [...breathingMetrics, ...cardioMetrics]
+  readinessMetrics: [...breathingMetrics, ...cardioMetrics],
+  readinessTimeoutMs: 15_000,
+  cleanupTimeoutMs: 3_000
 };
 
 function redactDiagnosticMessage(message: string, apiKey: string): string {
@@ -221,6 +225,8 @@ export function extractPulseReading(
 
 function formatSdkError(code: unknown): string {
   switch (code) {
+    case "PREFLIGHT_TIMEOUT":
+      return "SmartSpectra readiness timed out. Restore network access and try again.";
     case SmartSpectraErrorCode.kAuthenticationFailed:
       return "Presage authentication failed. Verify the configured API key and network access.";
     case SmartSpectraErrorCode.kCreditExhausted:
@@ -607,7 +613,11 @@ export class SmartSpectraAdapter {
           reading: null,
           message: "Camera connected. Checking device readiness..."
         });
-        const readiness = await sdk.checkDeviceReadiness();
+        const readiness = await this.withTimeout(
+          sdk.checkDeviceReadiness(),
+          this.deps.readinessTimeoutMs,
+          "PREFLIGHT_TIMEOUT"
+        );
         if (generation !== this.sessionGeneration) {
           return { ok: false, message: this.snapshot.message };
         }
@@ -677,9 +687,10 @@ export class SmartSpectraAdapter {
   }
 
   async stop(): Promise<StartResult> {
+    // Cancel a queued or pending start immediately, even if it is still waiting
+    // inside an SDK readiness call. The serialized operation will clean up.
+    this.sessionGeneration += 1;
     return this.enqueue(async () => {
-      this.sessionGeneration += 1;
-
       if (!this.sdk) {
         let hasKey: boolean;
         try {
@@ -736,8 +747,8 @@ export class SmartSpectraAdapter {
   }
 
   async destroy(): Promise<void> {
+    this.sessionGeneration += 1;
     await this.enqueue(async () => {
-      this.sessionGeneration += 1;
       await this.teardownSdk();
     });
   }
@@ -948,12 +959,17 @@ export class SmartSpectraAdapter {
 
     let released = true;
     try {
-      await activeSdk.stopAsync();
+      await this.withTimeout(
+        activeSdk.stopAsync(),
+        this.deps.cleanupTimeoutMs,
+        "SDK_STOP_TIMEOUT"
+      );
     } catch (error) {
       released = false;
+      const code = getErrorCode(error);
       logDiagnostic(
         "shutdown",
-        "SDK_STOP_FAILED",
+        code === "SDK_STOP_TIMEOUT" ? "SDK_STOP_TIMEOUT" : "SDK_STOP_FAILED",
         true,
         cameraInitialized,
         error instanceof Error ? error.message : String(error),
@@ -961,12 +977,17 @@ export class SmartSpectraAdapter {
       );
     }
     try {
-      await activeSdk.destroy();
+      await this.withTimeout(
+        activeSdk.destroy(),
+        this.deps.cleanupTimeoutMs,
+        "SDK_DESTROY_TIMEOUT"
+      );
     } catch (error) {
       released = false;
+      const code = getErrorCode(error);
       logDiagnostic(
         "shutdown",
-        "SDK_DESTROY_FAILED",
+        code === "SDK_DESTROY_TIMEOUT" ? "SDK_DESTROY_TIMEOUT" : "SDK_DESTROY_FAILED",
         true,
         cameraInitialized,
         error instanceof Error ? error.message : String(error),
@@ -974,6 +995,28 @@ export class SmartSpectraAdapter {
       );
     }
     return released;
+  }
+
+  private async withTimeout<T>(
+    operation: Promise<T>,
+    timeoutMs: number,
+    timeoutCode: string
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(`Operation timed out after ${timeoutMs} ms.`), {
+          code: timeoutCode
+        }));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
+    try {
+      return await Promise.race([operation, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private updateSnapshot(patch: Partial<SensingSnapshot>): void {

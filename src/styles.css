@@ -357,6 +357,50 @@ button {
   transition: width 180ms linear;
 }
 
+.awakening-stages {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.awakening-stage {
+  position: relative;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 2px solid #e8e5f0;
+  color: #aaa7ba;
+  text-align: center;
+}
+
+.awakening-stage > span {
+  display: block;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.awakening-stage small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.35px;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+}
+
+.awakening-stage-reached {
+  border-top-color: #a99ce0;
+  color: #756ba9;
+}
+
+.awakening-stage-current {
+  border-top-color: #d2a66f;
+  color: #8b6d49;
+}
+
 .mission-status {
   min-height: 40px;
   margin: 15px 0 12px;
@@ -506,6 +550,33 @@ kbd {
   background: #eef7f2;
   font-size: 11px;
   font-weight: 680;
+}
+
+.status-chip.status-neutral {
+  color: #66647b;
+  background: #f1f0f5;
+}
+
+.status-chip.status-neutral > span {
+  background: #9a97aa;
+}
+
+.status-chip.status-working {
+  color: #655ca7;
+  background: #f0eefb;
+}
+
+.status-chip.status-working > span {
+  background: #8177c8;
+}
+
+.status-chip.status-positive {
+  color: var(--status-positive);
+  background: #eef7f2;
+}
+
+.status-chip.status-positive > span {
+  background: #5c9e80;
 }
 
 .status-chip > span {

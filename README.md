@@ -13,6 +13,7 @@ PulseQuest is a local-first Electron + React + Vite + TypeScript game prototype.
   - Reads `PRESAGE_API_KEY` only in the Electron main process, from the process environment or an ignored local `.env` file.
   - Requests breathing and cardio bundles for RC3 device readiness; only validated pulse is exposed to gameplay.
   - Runs the RC3 device-readiness preflight and does not start measurement unless its verdict is `ready`.
+  - Bounds readiness at 15 seconds and cleanup operations at 3 seconds so pending SDK calls cannot block Stop or shutdown indefinitely.
   - Reports phase-aware, credential-redacted diagnostics to the Electron main-process log and safe recovery guidance to the UI.
   - Reports per-metric status, including actionable no-face guidance.
   - Sets `enableTelemetry: false`.

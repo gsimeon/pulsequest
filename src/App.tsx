@@ -19,6 +19,8 @@ import {
 } from "../electron/shared/contracts";
 import {
   createMissionState,
+  getMissionStage,
+  MISSION_STAGES,
   replayMission,
   startMission,
   type MissionState
@@ -66,6 +68,7 @@ export default function App() {
   const isMeasuring = snapshot.status === "measuring";
   const chargeInputActive =
     mission.phase === "playing" && (gameSignal.available || manualHeld);
+  const missionStage = getMissionStage(mission);
 
   useEffect(() => {
     let active = true;
@@ -104,6 +107,37 @@ export default function App() {
       removeSignalListener();
     };
   }, []);
+
+  useEffect(() => {
+    if (mission.phase !== "playing") {
+      setManualHeld(false);
+      return;
+    }
+
+    const isEditableTarget = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.matches("input, select, textarea") || target.isContentEditable);
+
+    const holdWithSpace = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || isEditableTarget(event.target)) return;
+      event.preventDefault();
+      setManualHeld(true);
+    };
+    const releaseWithSpace = (event: KeyboardEvent) => {
+      if (event.code !== "Space") return;
+      setManualHeld(false);
+    };
+    const releaseManualHold = () => setManualHeld(false);
+
+    window.addEventListener("keydown", holdWithSpace);
+    window.addEventListener("keyup", releaseWithSpace);
+    window.addEventListener("blur", releaseManualHold);
+    return () => {
+      window.removeEventListener("keydown", holdWithSpace);
+      window.removeEventListener("keyup", releaseWithSpace);
+      window.removeEventListener("blur", releaseManualHold);
+    };
+  }, [mission.phase]);
 
   async function refreshCameras() {
     try {
@@ -247,7 +281,7 @@ export default function App() {
         <div className="sanctuary">
           <div className="sanctuary-label">
             <span className={`sanctuary-indicator ${chargeInputActive ? "is-charging" : ""}`} />
-            {mission.phase === "complete" ? "CORE AWAKENED" : chargeInputActive ? "ENERGY FLOWING" : "THE SANCTUARY"}
+            {chargeInputActive ? `CORE ${missionStage.label.toUpperCase()}` : "THE SANCTUARY"}
           </div>
           <Suspense
             fallback={
@@ -264,7 +298,11 @@ export default function App() {
             />
           </Suspense>
           <div className="scene-caption" aria-hidden="true">
-            {chargeInputActive ? "The core is responding to your input." : "A little energy will wake the light."}
+            {mission.phase === "complete"
+              ? "The sanctuary has returned to full light."
+              : chargeInputActive
+                ? `The core is ${missionStage.label.toLowerCase()} with your steady input.`
+                : "A little energy will wake the light."}
           </div>
         </div>
 
@@ -279,6 +317,21 @@ export default function App() {
           <div className="progress-heading">
             <span>CORE ENERGY</span>
             <strong>{Math.round(mission.energy * 100)}%</strong>
+          </div>
+          <div className="awakening-stages" aria-label={`Core stage: ${missionStage.label}`}>
+            {MISSION_STAGES.map((stage) => {
+              const reached = mission.energy >= stage.threshold;
+              return (
+                <div
+                  className={`awakening-stage ${reached ? "awakening-stage-reached" : ""} ${missionStage.id === stage.id ? "awakening-stage-current" : ""}`}
+                  key={stage.id}
+                  aria-current={missionStage.id === stage.id ? "step" : undefined}
+                >
+                  <span>{stage.shortLabel}</span>
+                  <small>{stage.label}</small>
+                </div>
+              );
+            })}
           </div>
           <div
             className="progress-track"
@@ -308,6 +361,7 @@ export default function App() {
 
           {mission.phase === "playing" && (
             <button
+              id="charge-control"
               className={`charge-action ${manualHeld ? "charge-action-active" : ""}`}
               type="button"
               aria-pressed={manualHeld}
@@ -346,7 +400,7 @@ export default function App() {
           )}
           {mission.phase === "playing" && (
             <p className="charge-instructions" id="charge-instructions">
-              Press and hold, or hold <kbd>Space</kbd>. Releasing pauses manual charging.
+              Press and hold, or hold <kbd>Space</kbd> anywhere outside a form field. Releasing pauses manual charging.
             </p>
           )}
           <div className="mission-footnote">
@@ -363,7 +417,10 @@ export default function App() {
               <div className="section-kicker">OPTIONAL INPUT</div>
               <h2 id="sensor-title">Connect a camera sensor</h2>
             </div>
-            <span className={`status-chip ${snapshot.status === "error" ? "status-error" : ""}`} role="status">
+            <span
+              className={`status-chip status-${snapshot.status === "error" ? "error" : snapshot.status === "idle" || snapshot.status === "not-configured" ? "neutral" : snapshot.status === "measuring" ? "positive" : "working"}`}
+              role="status"
+            >
               <span aria-hidden="true" />
               {snapshot.status === "measuring" ? "Measuring" :
                 snapshot.status === "checking-readiness" ? "Checking readiness" :

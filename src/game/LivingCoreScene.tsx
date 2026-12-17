@@ -1,6 +1,6 @@
 import { Float, Sparkles } from "@react-three/drei";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { Group, Mesh, MeshStandardMaterial } from "three";
 import {
   advanceMission,
@@ -27,13 +27,26 @@ function CoreModel({ energy, chargeInputActive, reducedMotion }: CoreModelProps)
   const innerRing = useRef<Mesh>(null);
   const outerRing = useRef<Mesh>(null);
 
+  useEffect(() => {
+    if (!reducedMotion) return;
+    const stage = energy >= 1 ? 3 : energy >= 2 / 3 ? 2 : energy >= 1 / 3 ? 1 : 0;
+    core.current?.scale.setScalar(1 + energy * 0.08);
+    if (material.current) {
+      material.current.emissiveIntensity = 0.22 + energy * 0.65;
+      material.current.emissive.set(
+        stage >= 3 ? "#ffd89a" : stage >= 2 ? "#efb96f" : stage >= 1 ? "#d9a866" : "#c1a5cc"
+      );
+    }
+  }, [energy, reducedMotion]);
+
   useFrame((_, delta) => {
     if (reducedMotion) return;
 
     const boundedDelta = Math.min(delta, MAX_MISSION_DELTA_SECONDS);
     const smoothing = 1 - Math.exp(-boundedDelta * 2.5);
-    const targetScale = 1 + energy * 0.06;
-    const targetGlow = 0.22 + energy * 0.55 + (chargeInputActive ? 0.2 : 0);
+    const targetScale = 1 + energy * 0.08;
+    const targetGlow = 0.22 + energy * 0.65 + (chargeInputActive ? 0.2 : 0);
+    const stage = energy >= 1 ? 3 : energy >= 2 / 3 ? 2 : energy >= 1 / 3 ? 1 : 0;
 
     if (core.current) {
       const currentScale = core.current.scale.x;
@@ -44,6 +57,9 @@ function CoreModel({ energy, chargeInputActive, reducedMotion }: CoreModelProps)
     if (material.current) {
       material.current.emissiveIntensity +=
         (targetGlow - material.current.emissiveIntensity) * smoothing;
+      material.current.emissive.set(
+        stage >= 3 ? "#ffd89a" : stage >= 2 ? "#efb96f" : stage >= 1 ? "#d9a866" : "#c1a5cc"
+      );
     }
 
     if (innerRing.current && chargeInputActive) {

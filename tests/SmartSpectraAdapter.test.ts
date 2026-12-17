@@ -254,6 +254,56 @@ describe("SmartSpectraAdapter", () => {
     await adapter.stop();
   });
 
+  it("cancels a pending readiness call and does not start acquisition", async () => {
+    const fake = createFakeSdk();
+    fake.sdk.checkDeviceReadiness = vi.fn(() => new Promise(() => undefined));
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      readinessTimeoutMs: 250,
+      cleanupTimeoutMs: 250,
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    const starting = adapter.start();
+    await vi.waitFor(() => {
+      expect(adapter.getSnapshot().status).toBe("checking-readiness");
+    });
+
+    const stopping = await adapter.stop();
+    expect(stopping.ok).toBe(true);
+    expect((await starting).ok).toBe(false);
+    expect(fake.sdk.start).not.toHaveBeenCalled();
+    expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
+    expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("times out readiness without leaving the adapter in a measuring state", async () => {
+    const fake = createFakeSdk();
+    fake.sdk.checkDeviceReadiness = vi.fn(() => new Promise(() => undefined));
+    const adapter = new SmartSpectraAdapter({
+      getApiKey: () => "test-key",
+      readinessTimeoutMs: 25,
+      cleanupTimeoutMs: 25,
+      availableCameras: () => [
+        { id: "cam-0", name: "USB Camera", facing: "unknown", lensType: "unknown" }
+      ],
+      createSdk: () => fake.sdk
+    });
+
+    const result = await adapter.start();
+    expect(result.ok).toBe(false);
+    expect(adapter.getSnapshot().status).toBe("error");
+    expect(adapter.getSnapshot().diagnostic).toMatchObject({
+      stage: "readiness",
+      code: "PREFLIGHT_TIMEOUT",
+      retryable: true
+    });
+    expect(fake.sdk.start).not.toHaveBeenCalled();
+  });
+
   it("distinguishes no cameras from camera discovery failures", () => {
     const noCameras = new SmartSpectraAdapter({
       getApiKey: () => "test-key",

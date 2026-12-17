@@ -8,6 +8,16 @@ let isQuitting = false;
 let lastGameSignal: GameSignal | null = null;
 const sensing = new SmartSpectraAdapter();
 
+function isTrustedSensingSender(event: Electron.IpcMainInvokeEvent): boolean {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+  const frameUrl = event.senderFrame?.url;
+  if (!frameUrl) return false;
+  if (process.env.ELECTRON_RENDERER_URL) {
+    return frameUrl.startsWith(process.env.ELECTRON_RENDERER_URL);
+  }
+  return frameUrl.startsWith("file://");
+}
+
 function publishGameSignal() {
   const signal = sensing.getGameSignal();
   if (
@@ -54,6 +64,15 @@ function createWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    const allowedUrl = process.env.ELECTRON_RENDERER_URL;
+    if (allowedUrl ? url.startsWith(allowedUrl) : url.startsWith("file://")) return;
+    event.preventDefault();
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.session.setPermissionRequestHandler(
+    (_webContents, _permission, callback) => callback(false)
+  );
 
   if (process.env.ELECTRON_RENDERER_URL) {
     void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -65,10 +84,14 @@ function createWindow() {
 ipcMain.handle("sensing:list-cameras", () => sensing.listCameras());
 ipcMain.handle("sensing:get-snapshot", () => sensing.getSnapshot());
 ipcMain.handle("sensing:get-game-signal", () => sensing.getGameSignal());
-ipcMain.handle("sensing:start", async (_event, cameraId?: unknown) =>
-  sensing.start(typeof cameraId === "string" && cameraId.length > 0 ? cameraId : undefined)
-);
-ipcMain.handle("sensing:stop", async () => sensing.stop());
+ipcMain.handle("sensing:start", async (event, cameraId?: unknown) => {
+  if (!isTrustedSensingSender(event)) return { ok: false, message: "Untrusted desktop window." };
+  return sensing.start(typeof cameraId === "string" && cameraId.length > 0 ? cameraId : undefined);
+});
+ipcMain.handle("sensing:stop", async (event) => {
+  if (!isTrustedSensingSender(event)) return { ok: false, message: "Untrusted desktop window." };
+  return sensing.stop();
+});
 
 app.whenReady().then(() => {
   createWindow();
@@ -82,7 +105,15 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   isQuitting = true;
   clearInterval(gameSignalExpiryTimer);
-  void sensing.destroy().finally(() => {
+  const shutdown = sensing.destroy();
+  const boundedShutdown = Promise.race([
+    shutdown,
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 20_000);
+      timer.unref();
+    })
+  ]);
+  void boundedShutdown.finally(() => {
     app.quit();
   });
 });
