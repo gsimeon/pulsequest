@@ -459,6 +459,13 @@ export class SmartSpectraAdapter {
 
   async start(preferredCameraId?: string): Promise<StartResult> {
     const requestGeneration = ++this.startRequestGeneration;
+    const interruptedStartResult = (): StartResult => ({
+      ok: false,
+      message: requestGeneration !== this.startRequestGeneration
+        ? "Sensing start was cancelled."
+        : this.snapshot.message
+    });
+
     return this.enqueue(async () => {
       let apiKey: string;
       try {
@@ -616,7 +623,7 @@ export class SmartSpectraAdapter {
         });
         const readiness = await sdk.checkDeviceReadiness();
         if (generation !== this.sessionGeneration) {
-          return { ok: false, message: this.snapshot.message };
+          return interruptedStartResult();
         }
 
         if (readiness.verdict !== "ready") {
@@ -641,14 +648,14 @@ export class SmartSpectraAdapter {
         }
 
         if (generation !== this.sessionGeneration) {
-          return { ok: false, message: this.snapshot.message };
+          return interruptedStartResult();
         }
 
         stage = "acquisition";
         sdk.start();
       } catch (err) {
         if (generation !== this.sessionGeneration) {
-          return { ok: false, message: "Sensing start was cancelled." };
+          return interruptedStartResult();
         }
         const code = getErrorCode(err);
         this.sessionGeneration += 1;
@@ -671,7 +678,7 @@ export class SmartSpectraAdapter {
       }
 
       if (generation !== this.sessionGeneration) {
-        return { ok: false, message: this.snapshot.message };
+        return interruptedStartResult();
       }
 
       const message = "Camera active. Hold still in even lighting while pulse signal stabilizes...";
