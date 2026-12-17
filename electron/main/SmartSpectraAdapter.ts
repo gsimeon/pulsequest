@@ -52,6 +52,10 @@ export const MINIMUM_PULSE_CONFIDENCE_PERCENT = 40;
 /** Documented SmartSpectra pulse rate operating range (BPM). */
 export const MIN_PULSE_BPM = 40;
 export const MAX_PULSE_BPM = 110;
+export const READINESS_TIMEOUT_MS = 15_000;
+export const SDK_CLEANUP_TIMEOUT_MS = 3_000;
+export const SHUTDOWN_CLEANUP_TIMEOUT_MS =
+  READINESS_TIMEOUT_MS + SDK_CLEANUP_TIMEOUT_MS + SDK_CLEANUP_TIMEOUT_MS;
 
 export type PulseExtractionResult =
   | { ok: true; reading: PulseReading }
@@ -109,8 +113,8 @@ const DEFAULT_DEPS: SmartSpectraAdapterDeps = {
   decodeMetrics: (buf) => decodeMetrics(buf),
   getApiKey: loadMainProcessApiKey,
   readinessMetrics: [...breathingMetrics, ...cardioMetrics],
-  readinessTimeoutMs: 15_000,
-  cleanupTimeoutMs: 3_000
+  readinessTimeoutMs: READINESS_TIMEOUT_MS,
+  cleanupTimeoutMs: SDK_CLEANUP_TIMEOUT_MS
 };
 
 function redactDiagnosticMessage(message: string, apiKey: string): string {
@@ -321,6 +325,7 @@ export class SmartSpectraAdapter {
   private activeApiKey = "";
   private cameraInitialized = false;
   private sessionGeneration = 0;
+  private startRequestGeneration = 0;
   private transitionChain: Promise<void> = Promise.resolve();
   private snapshot: SensingSnapshot;
 
@@ -463,6 +468,13 @@ export class SmartSpectraAdapter {
   }
 
   async start(preferredCameraId?: string): Promise<StartResult> {
+    const requestGeneration = ++this.startRequestGeneration;
+    const interruptedStartResult = (): StartResult => ({
+      ok: false,
+      message: requestGeneration !== this.startRequestGeneration
+        ? "Sensing start was cancelled."
+        : this.snapshot.message
+    });
     return this.enqueue(async () => {
       let apiKey: string;
       try {
@@ -500,6 +512,9 @@ export class SmartSpectraAdapter {
 
       this.sessionGeneration += 1;
       const previousSessionReleased = await this.teardownSdk();
+      if (requestGeneration !== this.startRequestGeneration) {
+        return interruptedStartResult();
+      }
       if (!previousSessionReleased) {
         return this.reportFailure(
           "shutdown",
@@ -619,7 +634,9 @@ export class SmartSpectraAdapter {
           "PREFLIGHT_TIMEOUT"
         );
         if (generation !== this.sessionGeneration) {
-          return { ok: false, message: this.snapshot.message };
+          return requestGeneration !== this.startRequestGeneration
+            ? interruptedStartResult()
+            : { ok: false, message: this.snapshot.message };
         }
 
         if (readiness.verdict !== "ready") {
@@ -644,12 +661,18 @@ export class SmartSpectraAdapter {
         }
 
         if (generation !== this.sessionGeneration) {
-          return { ok: false, message: this.snapshot.message };
+          return requestGeneration !== this.startRequestGeneration
+            ? interruptedStartResult()
+            : { ok: false, message: this.snapshot.message };
         }
 
         stage = "acquisition";
         sdk.start();
       } catch (err) {
+        if (generation !== this.sessionGeneration ||
+          requestGeneration !== this.startRequestGeneration) {
+          return interruptedStartResult();
+        }
         const code = getErrorCode(err);
         this.sessionGeneration += 1;
         const released = await this.teardownSdk();
@@ -671,7 +694,9 @@ export class SmartSpectraAdapter {
       }
 
       if (generation !== this.sessionGeneration) {
-        return { ok: false, message: this.snapshot.message };
+        return requestGeneration !== this.startRequestGeneration
+          ? interruptedStartResult()
+          : { ok: false, message: this.snapshot.message };
       }
 
       const message = "Camera active. Hold still in even lighting while pulse signal stabilizes...";
@@ -689,6 +714,7 @@ export class SmartSpectraAdapter {
   async stop(): Promise<StartResult> {
     // Cancel a queued or pending start immediately, even if it is still waiting
     // inside an SDK readiness call. The serialized operation will clean up.
+    this.startRequestGeneration += 1;
     this.sessionGeneration += 1;
     return this.enqueue(async () => {
       if (!this.sdk) {
@@ -747,6 +773,7 @@ export class SmartSpectraAdapter {
   }
 
   async destroy(): Promise<void> {
+    this.startRequestGeneration += 1;
     this.sessionGeneration += 1;
     await this.enqueue(async () => {
       await this.teardownSdk();

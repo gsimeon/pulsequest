@@ -1,7 +1,11 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { join } from "node:path";
-import type { GameSignal } from "../shared/contracts";
-import { SmartSpectraAdapter } from "./SmartSpectraAdapter";
+import { pathToFileURL } from "node:url";
+import { INITIAL_SNAPSHOT, type GameSignal } from "../shared/contracts";
+import {
+  SHUTDOWN_CLEANUP_TIMEOUT_MS,
+  SmartSpectraAdapter
+} from "./SmartSpectraAdapter";
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
@@ -13,9 +17,10 @@ function isTrustedSensingSender(event: Electron.IpcMainInvokeEvent): boolean {
   const frameUrl = event.senderFrame?.url;
   if (!frameUrl) return false;
   if (process.env.ELECTRON_RENDERER_URL) {
-    return frameUrl.startsWith(process.env.ELECTRON_RENDERER_URL);
+    return frameUrl === process.env.ELECTRON_RENDERER_URL;
   }
-  return frameUrl.startsWith("file://");
+  const packagedUrl = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
+  return frameUrl === packagedUrl;
 }
 
 function publishGameSignal() {
@@ -66,7 +71,8 @@ function createWindow() {
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
     const allowedUrl = process.env.ELECTRON_RENDERER_URL;
-    if (allowedUrl ? url.startsWith(allowedUrl) : url.startsWith("file://")) return;
+    const packagedUrl = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
+    if (allowedUrl ? url === allowedUrl : url === packagedUrl) return;
     event.preventDefault();
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -81,9 +87,21 @@ function createWindow() {
   }
 }
 
-ipcMain.handle("sensing:list-cameras", () => sensing.listCameras());
-ipcMain.handle("sensing:get-snapshot", () => sensing.getSnapshot());
-ipcMain.handle("sensing:get-game-signal", () => sensing.getGameSignal());
+ipcMain.handle("sensing:list-cameras", (event) =>
+  isTrustedSensingSender(event)
+    ? sensing.listCameras()
+    : { ok: false, reason: "discovery-failed", message: "Untrusted desktop window.", diagnostic: { stage: "camera", code: "UNTRUSTED_SENDER", retryable: false } }
+);
+ipcMain.handle("sensing:get-snapshot", (event) =>
+  isTrustedSensingSender(event)
+    ? sensing.getSnapshot()
+    : INITIAL_SNAPSHOT
+);
+ipcMain.handle("sensing:get-game-signal", (event) =>
+  isTrustedSensingSender(event)
+    ? sensing.getGameSignal()
+    : { available: false, normalizedIntensity: null, confidence: null, timestamp: null }
+);
 ipcMain.handle("sensing:start", async (event, cameraId?: unknown) => {
   if (!isTrustedSensingSender(event)) return { ok: false, message: "Untrusted desktop window." };
   return sensing.start(typeof cameraId === "string" && cameraId.length > 0 ? cameraId : undefined);
@@ -109,7 +127,7 @@ app.on("before-quit", (event) => {
   const boundedShutdown = Promise.race([
     shutdown,
     new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 20_000);
+      const timer = setTimeout(resolve, SHUTDOWN_CLEANUP_TIMEOUT_MS);
       timer.unref();
     })
   ]);

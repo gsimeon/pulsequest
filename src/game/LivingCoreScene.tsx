@@ -1,5 +1,5 @@
 import { Float, Sparkles } from "@react-three/drei";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import type { Group, Mesh, MeshStandardMaterial } from "three";
 import {
@@ -26,6 +26,7 @@ function CoreModel({ energy, chargeInputActive, reducedMotion }: CoreModelProps)
   const material = useRef<MeshStandardMaterial>(null);
   const innerRing = useRef<Mesh>(null);
   const outerRing = useRef<Mesh>(null);
+  const invalidate = useThree((state) => state.invalidate);
 
   useEffect(() => {
     if (!reducedMotion) return;
@@ -37,7 +38,8 @@ function CoreModel({ energy, chargeInputActive, reducedMotion }: CoreModelProps)
         stage >= 3 ? "#ffd89a" : stage >= 2 ? "#efb96f" : stage >= 1 ? "#d9a866" : "#c1a5cc"
       );
     }
-  }, [energy, reducedMotion]);
+    invalidate();
+  }, [energy, reducedMotion, invalidate]);
 
   useFrame((_, delta) => {
     if (reducedMotion) return;
@@ -141,10 +143,13 @@ function MissionProgress({
   const uiElapsed = useRef(0);
   missionRef.current = mission;
 
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const previous = missionRef.current;
     const next = advanceMission(previous, delta, chargeInputActive);
-    if (next === previous) return;
+    if (next === previous) {
+      if (chargeInputActive) state.invalidate();
+      return;
+    }
 
     missionRef.current = next;
     uiElapsed.current += Math.min(delta, MAX_MISSION_DELTA_SECONDS);
@@ -152,6 +157,7 @@ function MissionProgress({
       uiElapsed.current = 0;
       onMissionChange(next);
     }
+    if (next.phase === "playing" && chargeInputActive) state.invalidate();
   });
 
   return (
@@ -173,7 +179,7 @@ export default function LivingCoreScene(props: LivingCoreSceneProps) {
       <Canvas
         dpr={[1, 1.5]}
         camera={{ position: [0, 1.2, 5.2], fov: 40 }}
-        frameloop="always"
+        frameloop={props.reducedMotion ? "demand" : "always"}
         fallback={<p className="canvas-fallback">3D view is unavailable. Use the mission controls below.</p>}
       >
         <ambientLight intensity={0.8} />

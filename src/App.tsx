@@ -35,6 +35,22 @@ const unavailableSignal: GameSignal = {
   timestamp: null
 };
 
+function getSensorStageLabel(
+  status: SensingSnapshot["status"],
+  cameraDiscovery: CameraDiscoveryResult | null,
+  signalAvailable: boolean
+): string {
+  if (status === "measuring") return signalAvailable ? "Valid signal received" : "Measuring · waiting for signal";
+  if (status === "checking-readiness") return "Checking readiness";
+  if (status === "discovering-camera") return "Camera found · connecting";
+  if (status === "stopping") return "Camera stopping";
+  if (status === "error") return "Needs attention";
+  if (cameraDiscovery?.ok) return "Camera discovered";
+  if (status === "idle") return "Ready";
+  if (status === "not-configured") return "Sensor not configured";
+  return "Setup pending";
+}
+
 function useReducedMotion() {
   const [reducedMotion, setReducedMotion] = useState(false);
 
@@ -422,11 +438,7 @@ export default function App() {
               role="status"
             >
               <span aria-hidden="true" />
-              {snapshot.status === "measuring" ? "Measuring" :
-                snapshot.status === "checking-readiness" ? "Checking readiness" :
-                  snapshot.status === "discovering-camera" ? "Finding camera" :
-                    snapshot.status === "error" ? "Needs attention" :
-                      snapshot.status === "idle" ? "Ready" : "Setup pending"}
+              {getSensorStageLabel(snapshot.status, cameraDiscovery, gameSignal.available)}
             </span>
           </div>
 

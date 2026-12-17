@@ -274,7 +274,9 @@ describe("SmartSpectraAdapter", () => {
 
     const stopping = await adapter.stop();
     expect(stopping.ok).toBe(true);
-    expect((await starting).ok).toBe(false);
+    const startResult = await starting;
+    expect(startResult.ok).toBe(false);
+    expect(startResult.message).toContain("cancelled");
     expect(fake.sdk.start).not.toHaveBeenCalled();
     expect(fake.sdk.stopAsync).toHaveBeenCalledTimes(1);
     expect(fake.sdk.destroy).toHaveBeenCalledTimes(1);
