@@ -124,16 +124,34 @@ app.on("before-quit", (event) => {
   isQuitting = true;
   clearInterval(gameSignalExpiryTimer);
   const shutdown = sensing.destroy();
+  let shutdownTimer: ReturnType<typeof setTimeout>;
+  const shutdownTimeout = new Promise<void>((resolve) => {
+    shutdownTimer = setTimeout(() => {
+      console.error(JSON.stringify({
+        scope: "pulsequest.shutdown",
+        code: "APP_SHUTDOWN_TIMEOUT",
+        cameraCleanupConfirmed: false
+      }));
+      resolve();
+    }, SHUTDOWN_CLEANUP_TIMEOUT_MS);
+    shutdownTimer.unref();
+  });
   const boundedShutdown = Promise.race([
     shutdown,
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, SHUTDOWN_CLEANUP_TIMEOUT_MS);
-      timer.unref();
-    })
+    shutdownTimeout
   ]);
-  void boundedShutdown.finally(() => {
-    app.quit();
-  });
+  void boundedShutdown
+    .catch(() => {
+      console.error(JSON.stringify({
+        scope: "pulsequest.shutdown",
+        code: "APP_SHUTDOWN_FAILED",
+        cameraCleanupConfirmed: false
+      }));
+    })
+    .finally(() => {
+      clearTimeout(shutdownTimer);
+      app.quit();
+    });
 });
 
 app.on("window-all-closed", () => {

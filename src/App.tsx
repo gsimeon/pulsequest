@@ -85,6 +85,16 @@ export default function App() {
   const chargeInputActive =
     mission.phase === "playing" && (gameSignal.available || manualHeld);
   const missionStage = getMissionStage(mission);
+  const inputMode =
+    mission.phase === "complete"
+      ? "Mission complete"
+      : mission.phase !== "playing"
+        ? "Ready · choose how to begin"
+        : manualHeld
+          ? "Manual charging"
+          : gameSignal.available
+            ? "Sensor-assisted charging"
+            : "Paused · waiting for input";
 
   useEffect(() => {
     let active = true;
@@ -367,6 +377,13 @@ export default function App() {
             {mission.phase === "playing" && manualHeld && "Manual charge active. Keep holding to build energy."}
             {mission.phase === "complete" && "The sanctuary is awake. Your progress is complete."}
           </p>
+          <div
+            className={`input-mode ${chargeInputActive ? "input-mode-active" : ""}`}
+            aria-label={`Input status: ${inputMode}`}
+          >
+            <span aria-hidden="true" />
+            {inputMode}
+          </div>
 
           {mission.phase === "ready" && (
             <button className="primary-action" type="button" onClick={beginManualMission}>

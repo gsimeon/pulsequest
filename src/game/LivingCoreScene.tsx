@@ -179,7 +179,7 @@ export default function LivingCoreScene(props: LivingCoreSceneProps) {
       <Canvas
         dpr={[1, 1.5]}
         camera={{ position: [0, 1.2, 5.2], fov: 40 }}
-        frameloop={props.reducedMotion ? "demand" : "always"}
+        frameloop="demand"
         fallback={<p className="canvas-fallback">3D view is unavailable. Use the mission controls below.</p>}
       >
         <ambientLight intensity={0.8} />

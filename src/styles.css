@@ -409,6 +409,30 @@ button {
   line-height: 1.55;
 }
 
+.input-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: -4px 0 12px;
+  color: #737185;
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.input-mode > span {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #aaa7ba;
+}
+
+.input-mode-active > span {
+  background: #8b7dcc;
+  box-shadow: 0 0 0 3px rgba(139, 125, 204, 0.13);
+}
+
 .primary-action,
 .charge-action,
 .secondary-action {

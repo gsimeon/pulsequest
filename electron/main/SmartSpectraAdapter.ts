@@ -55,7 +55,7 @@ export const MAX_PULSE_BPM = 110;
 export const READINESS_TIMEOUT_MS = 15_000;
 export const SDK_CLEANUP_TIMEOUT_MS = 3_000;
 export const SHUTDOWN_CLEANUP_TIMEOUT_MS =
-  READINESS_TIMEOUT_MS + SDK_CLEANUP_TIMEOUT_MS + SDK_CLEANUP_TIMEOUT_MS;
+  READINESS_TIMEOUT_MS + SDK_CLEANUP_TIMEOUT_MS * 2 + 4_000;
 
 export type PulseExtractionResult =
   | { ok: true; reading: PulseReading }

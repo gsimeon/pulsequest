@@ -32,8 +32,9 @@ PulseQuest is a local-first Electron + React + Vite + TypeScript game prototype.
 
 ### Not yet verified on physical hardware
 - **Real webcam acquisition and live pulse capture on Windows 10 Pro 22H2 have not yet been recorded.** Device readiness requires network access to SmartSpectra; a blocked or inconclusive verdict prevents acquisition. Do not mark M0 complete until a physical camera test produces a real pulse measurement and the test evidence is documented.
+- The readiness timeout bounds how long PulseQuest waits, but the SDK does not expose a cancellation API through the current adapter contract. A readiness operation that times out may still be pending internally while cleanup is attempted; physical camera release after that case must be verified before M0 is considered complete.
 - Hardware signal handoff to the mission remains unverified. Manual play is available without the sensor.
-- `npm audit` currently reports eight advisories. Available automatic fixes require major Electron and Vitest upgrades; these remain pending a separate compatibility decision.
+- The latest `npm audit` (2026-12-17) reports 8 advisories: 3 moderate, 2 high, and 3 critical across Electron/Vite/Vitest-related dependencies. Available automatic fixes require major Electron and Vitest upgrades; do not use `npm audit fix --force` without a separate compatibility review.
 
 ## Requirements
 
@@ -43,6 +44,8 @@ PulseQuest is a local-first Electron + React + Vite + TypeScript game prototype.
 - Git
 - Antigravity IDE
 - Presage SmartSpectra API key
+
+The supported OS target is Windows 10/11 x64. The development environment previously recorded as Windows 11 x64 and the physical validation target, Windows 10 Pro 22H2, are distinct; neither is considered hardware-validated until its webcam test evidence is recorded.
 
 ## Setup in PowerShell
 
@@ -97,6 +100,7 @@ https://presagetech.com/docs/smartspectra-sdk/telemetry-and-privacy
 ## Product and privacy constraints
 
 - The pulse metric is a gradual game input, not a medical reading or a score of health, emotion, or personal worth.
+- The 40–110 BPM range and 40% confidence minimum are technical acceptance filters, not medical boundaries. Confirm them against the exact SmartSpectra release documentation and real hardware behavior before treating them as final product limits.
 - Do not label a high or low pulse as good/bad.
 - The documented pulse result reflects a multi-second (~12-second) averaged window; do not design instant heartbeat-reactive mechanics.
 - Ask for explicit camera consent before acquisition.
